@@ -8,3 +8,6 @@
 *.swp
 Thumbs.db
 .DS_Store
+
+# Local decoy registry from the dev CLI
+poisav-decoys.json

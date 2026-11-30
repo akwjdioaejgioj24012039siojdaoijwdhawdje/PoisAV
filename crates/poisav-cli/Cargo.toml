@@ -10,3 +10,5 @@ name = "poisav"
 path = "src/main.rs"
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
+poisav-decoys = { path = "../poisav-decoys" }
