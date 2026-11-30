@@ -4,6 +4,14 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 
 > **Status: pre-alpha. Not ready for use.** Nothing here protects a computer yet. Don't install it on a machine you depend on.
 
+### Progress
+
+- [x] Workspace skeleton and CI
+- [x] Decoy manager: plants and tracks bait files (developer commands only, see [docs/decoys.md](docs/decoys.md))
+- [ ] File-access sensor (ETW)
+- [ ] Response: suspend, evidence, kill, quarantine
+- [ ] Windows service, reports, installer
+
 ## What it will do
 
 - **Decoy files.** PoisAV plants bait files that no legitimate program has any reason to touch. When something reads, encrypts or copies them, that's a strong sign of ransomware or a data thief.
@@ -22,6 +30,14 @@ You need the stable Rust toolchain on Windows. `rust-toolchain.toml` selects it 
 ```
 cargo build
 cargo test
+```
+
+To try the decoy manager on a throwaway folder (not your real Documents):
+
+```
+cargo run -p poisav-cli -- decoys plant --dir C:\Temp\decoy-test --count 5
+cargo run -p poisav-cli -- decoys verify
+cargo run -p poisav-cli -- decoys remove
 ```
 
 ## Repository layout
