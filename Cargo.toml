@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/poisav-core",
+    "crates/poisav-decoys",
+    "crates/poisav-sensor-etw",
+    "crates/poisav-trust",
+    "crates/poisav-response",
+    "crates/poisav-vault",
+    "crates/poisav-service",
+    "crates/poisav-cli",
+    "crates/poisav-simulator",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/akwjdioaejgioj24012039siojdaoijwdhawdje/PoisAV"
