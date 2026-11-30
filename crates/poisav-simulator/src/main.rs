@@ -3,7 +3,10 @@
 //! This crate is a placeholder. It has no real functionality yet.
 
 fn banner() -> String {
-    format!("poisav-simulator {} (test tool only)", env!("CARGO_PKG_VERSION"))
+    format!(
+        "poisav-simulator {} (test tool only)",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 fn main() {
