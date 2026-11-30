@@ -1,0 +1,12 @@
+[package]
+name = "poisav-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "poisav"
+path = "src/main.rs"
+
+[dependencies]
