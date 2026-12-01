@@ -6,3 +6,17 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+poisav-decoys = { path = "../poisav-decoys" }
+thiserror = "2"
+
+[target.'cfg(windows)'.dependencies]
+ferrisetw = "1.2"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
