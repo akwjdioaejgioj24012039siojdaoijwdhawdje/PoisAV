@@ -33,6 +33,9 @@ pub use sensor::{EventSource, RawHandler, Sensor};
 pub use tracker::{SensorOptions, Tracker};
 
 #[cfg(windows)]
-pub use etw::{event_ids, events_handled, keywords, EtwSource, KERNEL_FILE_PROVIDER, SESSION_NAME};
+pub use etw::{
+    event_ids, events_handled, keywords, EtwSource, LostEvents, DEFAULT_FLUSH_INTERVAL,
+    KERNEL_FILE_PROVIDER, SESSION_NAME,
+};
 #[cfg(windows)]
 pub use win::{is_elevated, process_image_path};
