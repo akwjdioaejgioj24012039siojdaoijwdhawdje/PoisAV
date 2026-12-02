@@ -73,7 +73,7 @@ There's one more exception. Attackers often misuse programs that come with Windo
 
 Before removing anything, PoisAV checks that the entry hasn't changed since it was listed.
 
-Finally, the program file itself is handed over to **quarantine**, a locked, encrypted store for malicious files. The quarantine vault is the next step of the project; for now PoisAV only records which file it would have locked away.
+Finally, the program file itself is handed over to **quarantine**, a locked, encrypted store for malicious files, explained in [06-quarantine-vault.md](06-quarantine-vault.md).
 
 ## 6. Safety rails
 
@@ -106,4 +106,3 @@ In testing on the development PC, PoisAV froze a test program and its two helper
 - **Some helpers aren't in the tree.** A program can ask Windows to start another program on its behalf, through a scheduled task, a service or a management tool. That helper's parent is then a Windows component, not the malware, so it isn't part of the family tree.
 - **Freezing isn't a lock.** Another program with enough rights can unfreeze it.
 - **Autostart cleanup covers the common places, not all of them.** More obscure hiding places (WMI subscriptions, certain registry keys, browser extensions) aren't checked yet, and neither are entries that start the file indirectly through a script.
-- **Quarantine is not built yet.** Killed programs' files are left in place for now.
