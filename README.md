@@ -8,7 +8,7 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 
 - [x] Workspace skeleton and CI
 - [x] Decoy manager: plants and tracks bait files (developer commands only, see [docs/decoys.md](docs/decoys.md))
-- [ ] File-access sensor (ETW)
+- [x] File-access sensor (ETW): reports reads, writes, renames and deletes of decoys (`poisav watch`, needs admin; see [docs/sensor.md](docs/sensor.md))
 - [x] Trust engine: signer, install location, allowlist and decision table (`poisav trust check`, see [docs/trust.md](docs/trust.md))
 - [ ] Response: suspend, evidence, kill, quarantine
 - [ ] Windows service, reports, installer
@@ -53,6 +53,7 @@ cargo run -p poisav-cli -- decoys remove
 - `crates/poisav-cli`: the `poisav` admin command-line tool
 - `crates/poisav-simulator`: harmless fake ransomware, for tests only
 - `docs/adr`: architecture decision records
+- `docs/explained`: plain-language explanations of how each part works
 - `.github/workflows`: continuous integration
 
 ## License

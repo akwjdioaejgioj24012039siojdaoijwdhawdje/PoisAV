@@ -1,6 +1,7 @@
 //! `poisav`: the administrator command-line tool for PoisAV.
 //!
-//! For now it has developer commands for the decoy manager and the trust engine.
+//! For now it has developer commands for the decoy manager, the file sensor
+//! and the trust engine.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -9,6 +10,7 @@ use clap::{Parser, Subcommand};
 use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
 
 mod trust;
+mod watch;
 
 /// PoisAV administrator tool (pre-alpha).
 #[derive(Debug, Parser)]
@@ -32,6 +34,16 @@ enum Command {
     Trust {
         #[command(subcommand)]
         command: trust::TrustCommand,
+    },
+    /// Watch decoys live and print every access. Needs administrator rights.
+    Watch {
+        /// The decoy registry file.
+        #[arg(long, default_value = "poisav-decoys.json")]
+        registry: PathBuf,
+        /// Also print plain opens (no read or write). Noisy: Explorer, search and
+        /// antivirus open files without reading them.
+        #[arg(long)]
+        opens: bool,
     },
 }
 
@@ -63,6 +75,9 @@ fn main() -> ExitCode {
             run_decoys(&registry, command).map_err(|e| e.to_string())
         }
         Command::Trust { command } => trust::run(command),
+        Command::Watch { registry, opens } => {
+            watch::run(&registry, opens).map_err(|e| e.to_string())
+        }
     };
     match result {
         Ok(code) => code,
@@ -197,5 +212,16 @@ mod tests {
         assert_eq!(exe, PathBuf::from("app.exe"));
         assert_eq!(parent, Some(PathBuf::from("explorer.exe")));
         assert_eq!(access, trust::AccessArg::Write);
+    }
+
+    #[test]
+    fn parses_watch() {
+        let cli =
+            Cli::try_parse_from(["poisav", "watch", "--registry", "r.json", "--opens"]).unwrap();
+        let Command::Watch { registry, opens } = cli.command else {
+            panic!("expected watch command");
+        };
+        assert_eq!(registry, PathBuf::from("r.json"));
+        assert!(opens);
     }
 }
