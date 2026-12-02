@@ -1,12 +1,15 @@
 //! `poisav`: the administrator command-line tool for PoisAV.
 //!
-//! For now it only has developer commands for the decoy manager.
+//! For now it has developer commands for the decoy manager and the file sensor.
 
+use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
+
+mod watch;
 
 /// PoisAV administrator tool (pre-alpha).
 #[derive(Debug, Parser)]
@@ -25,6 +28,16 @@ enum Command {
         registry: PathBuf,
         #[command(subcommand)]
         command: DecoysCommand,
+    },
+    /// Watch decoys live and print every access. Needs administrator rights.
+    Watch {
+        /// The decoy registry file.
+        #[arg(long, default_value = "poisav-decoys.json")]
+        registry: PathBuf,
+        /// Also print plain opens (no read or write). Noisy: Explorer, search and
+        /// antivirus open files without reading them.
+        #[arg(long)]
+        opens: bool,
     },
 }
 
@@ -60,8 +73,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<ExitCode, poisav_decoys::DecoyError> {
-    let Command::Decoys { registry, command } = cli.command;
+fn run(cli: Cli) -> Result<ExitCode, Box<dyn Error>> {
+    match cli.command {
+        Command::Decoys { registry, command } => Ok(run_decoys(registry, command)?),
+        Command::Watch { registry, opens } => watch::run(&registry, opens),
+    }
+}
+
+fn run_decoys(
+    registry: PathBuf,
+    command: DecoysCommand,
+) -> Result<ExitCode, poisav_decoys::DecoyError> {
     let mut manager = DecoyManager::open(&registry)?;
     match command {
         DecoysCommand::Plant { dir, count } => match manager.plant(&dir, count)? {
@@ -147,8 +169,21 @@ mod tests {
     fn parses_plant() {
         let cli = Cli::try_parse_from(["poisav", "decoys", "plant", "--dir", "x", "--count", "3"])
             .unwrap();
-        let Command::Decoys { registry, command } = cli.command;
+        let Command::Decoys { registry, command } = cli.command else {
+            panic!("expected decoys command");
+        };
         assert_eq!(registry, PathBuf::from("poisav-decoys.json"));
         assert!(matches!(command, DecoysCommand::Plant { count: 3, .. }));
+    }
+
+    #[test]
+    fn parses_watch() {
+        let cli =
+            Cli::try_parse_from(["poisav", "watch", "--registry", "r.json", "--opens"]).unwrap();
+        let Command::Watch { registry, opens } = cli.command else {
+            panic!("expected watch command");
+        };
+        assert_eq!(registry, PathBuf::from("r.json"));
+        assert!(opens);
     }
 }
