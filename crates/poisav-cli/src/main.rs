@@ -1,14 +1,15 @@
 //! `poisav`: the administrator command-line tool for PoisAV.
 //!
-//! For now it has developer commands for the decoy manager and the file sensor.
+//! For now it has developer commands for the decoy manager, the file sensor
+//! and the trust engine.
 
-use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
 
+mod trust;
 mod watch;
 
 /// PoisAV administrator tool (pre-alpha).
@@ -28,6 +29,11 @@ enum Command {
         registry: PathBuf,
         #[command(subcommand)]
         command: DecoysCommand,
+    },
+    /// Check whether a program would be trusted to touch decoys.
+    Trust {
+        #[command(subcommand)]
+        command: trust::TrustCommand,
     },
     /// Watch decoys live and print every access. Needs administrator rights.
     Watch {
@@ -64,7 +70,16 @@ enum DecoysCommand {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli) {
+    let result = match cli.command {
+        Command::Decoys { registry, command } => {
+            run_decoys(&registry, command).map_err(|e| e.to_string())
+        }
+        Command::Trust { command } => trust::run(command),
+        Command::Watch { registry, opens } => {
+            watch::run(&registry, opens).map_err(|e| e.to_string())
+        }
+    };
+    match result {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
@@ -73,18 +88,11 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<ExitCode, Box<dyn Error>> {
-    match cli.command {
-        Command::Decoys { registry, command } => Ok(run_decoys(registry, command)?),
-        Command::Watch { registry, opens } => watch::run(&registry, opens),
-    }
-}
-
 fn run_decoys(
-    registry: PathBuf,
+    registry: &std::path::Path,
     command: DecoysCommand,
 ) -> Result<ExitCode, poisav_decoys::DecoyError> {
-    let mut manager = DecoyManager::open(&registry)?;
+    let mut manager = DecoyManager::open(registry)?;
     match command {
         DecoysCommand::Plant { dir, count } => match manager.plant(&dir, count)? {
             PlantOutcome::Planted(records) => {
@@ -170,10 +178,40 @@ mod tests {
         let cli = Cli::try_parse_from(["poisav", "decoys", "plant", "--dir", "x", "--count", "3"])
             .unwrap();
         let Command::Decoys { registry, command } = cli.command else {
-            panic!("expected decoys command");
+            panic!("expected decoys");
         };
         assert_eq!(registry, PathBuf::from("poisav-decoys.json"));
         assert!(matches!(command, DecoysCommand::Plant { count: 3, .. }));
+    }
+
+    #[test]
+    fn parses_trust_check() {
+        let cli = Cli::try_parse_from([
+            "poisav",
+            "trust",
+            "check",
+            "app.exe",
+            "--parent",
+            "explorer.exe",
+            "--access",
+            "write",
+        ])
+        .unwrap();
+        let Command::Trust {
+            command:
+                trust::TrustCommand::Check {
+                    exe,
+                    parent,
+                    access,
+                    ..
+                },
+        } = cli.command
+        else {
+            panic!("expected trust check");
+        };
+        assert_eq!(exe, PathBuf::from("app.exe"));
+        assert_eq!(parent, Some(PathBuf::from("explorer.exe")));
+        assert_eq!(access, trust::AccessArg::Write);
     }
 
     #[test]
