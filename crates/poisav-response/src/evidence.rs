@@ -96,6 +96,12 @@ impl<V: SignatureVerifier> ImageTrust for TrustEngine<V> {
     }
 }
 
+impl<T: ImageTrust + ?Sized> ImageTrust for std::sync::Arc<T> {
+    fn describe(&self, image: &Path) -> ImageFacts {
+        (**self).describe(image)
+    }
+}
+
 /// Wraps a closure as an [`ImageTrust`].
 pub struct FnTrust<F>(pub F);
 

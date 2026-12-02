@@ -156,6 +156,16 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
         self
     }
 
+    /// The current options.
+    pub fn options(&self) -> &ResponseOptions {
+        &self.options
+    }
+
+    /// Turns watch-only mode on or off while running.
+    pub fn set_watch_only(&mut self, on: bool) {
+        self.options.watch_only = on;
+    }
+
     /// The process operations, e.g. for checking results.
     pub fn os(&self) -> &O {
         &self.os
