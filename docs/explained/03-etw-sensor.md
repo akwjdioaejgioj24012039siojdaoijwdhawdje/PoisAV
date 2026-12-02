@@ -88,7 +88,7 @@ A sensor that cries wolf gets switched off. Several choices keep the output mean
 Being honest about limits matters as much as the features:
 
 - **Detection, not prevention.** See section 7.
-- **A short delay.** ETW hands events over in batches. Bursts arrived in a few milliseconds, but before the fix in section 9 a lone read on a quiet machine could wait up to about a second. With the fix it should be about a tenth of a second at most; this still needs re-measuring.
+- **A short delay.** ETW hands events over in batches. With the fix in section 9, a read is usually seen within about 9 thousandths of a second, and at worst about a tenth of a second.
 - **Events can be lost** under extreme load, if events arrive faster than they're read. Windows counts the losses. In the test below none were lost, but heavier load hasn't been tried. A future version will watch that count, because a sudden flood of file activity is itself a warning sign.
 - **Memory-mapped reads** (a program mapping a file into memory instead of reading it) may show up only as an open. Not yet tested.
 - **Some operations are credited to "System"** rather than the real program, for example writes that Windows' cache flushes later.
@@ -96,15 +96,16 @@ Being honest about limits matters as much as the features:
 
 ## 9. How fast is it?
 
-Pois ran the live tests twice as administrator on 2 December 2026, on an Acer Nitro laptop with Windows 11. Both were unoptimized debug builds, run before the fix described below.
+Pois ran the live tests three times as administrator on 2 December 2026, on an Acer Nitro laptop with Windows 11, all as unoptimized debug builds. Runs 1 and 2 were before the fix described below, run 3 after it.
 
-| | Run 1 | Run 2 |
-|---|---|---|
-| Reads in the burst that were reported | 2000 of 2000 | 2000 of 2000 |
-| Usual delay (median) | 12.1 ms | 3.4 ms |
-| 95% arrived within | 16.1 ms | 4.3 ms |
-| Slowest in the burst | 16.4 ms | 448 ms |
-| First read after starting | 0.52 s | 0.53 s |
+| | Run 1 (before fix) | Run 2 (before fix) | Run 3 (after fix) |
+|---|---|---|---|
+| Reads in the burst that were reported | 2000 of 2000 | 2000 of 2000 | 2000 of 2000 |
+| Usual delay (median) | 12.1 ms | 3.4 ms | 0.9 ms |
+| 95% arrived within | 16.1 ms | 4.3 ms | 1.2 ms |
+| Slowest in the burst | 16.4 ms | 448 ms | 23 ms |
+| First read after starting | 0.52 s | 0.53 s | 0.007 s |
+| Single reads with pauses (worst of 10) | not tested | not tested | 0.10 s |
 
 **The good news.** In a burst of 2000 reads, **nothing was missed**, and the usual delay was a few thousandths of a second. Rereading the same small files 2000 times almost certainly came from Windows' file cache rather than the disk, and every read was still reported. So programs can't hide a read by relying on the cache.
 
@@ -116,7 +117,7 @@ Pois ran the live tests twice as administrator on 2 December 2026, on an Acer Ni
 
 **The fix.** PoisAV now tells Windows "hand over whatever you have" ten times a second, instead of waiting for the once-a-second timer. It also uses smaller buffers that fill up, and get handed over, sooner. The same call reports how many events Windows had to drop, so PoisAV can warn if it ever falls behind. A new test reads a decoy ten times with pauses in between, the worst case, and reports each delay.
 
-**Still to measure.** The fix needs another administrator run to confirm it. The expectation is that a lone read is now seen within about a tenth of a second, and that the half-second outliers are gone. Release-build numbers are also still to come.
+**Did it work?** Yes. In run 3 the first read was seen after 7 thousandths of a second instead of half a second. A new test read a decoy ten times with pauses in between, the hardest case, and the typical delay was about 9 thousandths of a second. The slowest of the ten took 0.10 seconds, which is exactly what the fix predicts: a read that lands just after a hand-over waits for the next one, a tenth of a second later. Windows reported no dropped events. So on a quiet computer, a decoy read is now noticed within a tenth of a second at worst, five to ten times faster than before. Release-build numbers, and the small CPU cost of the extra hand-overs, are still to be measured.
 
 ## 10. Glossary
 
