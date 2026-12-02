@@ -4,7 +4,7 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 
 > **Status: pre-alpha. Not ready for use.** Nothing here protects a computer yet. Don't install it on a machine you depend on.
 
-### Progress
+## Progress
 
 - [x] Workspace skeleton and CI
 - [x] Decoy manager: plants and tracks bait files (developer commands only, see [docs/decoys.md](docs/decoys.md))
@@ -37,9 +37,10 @@ cargo build
 cargo test
 ```
 
-To try the decoy manager on a throwaway folder (not your real Documents):
+To try the decoy manager on a throwaway folder (not your real Documents). The folder has to exist first:
 
 ```
+mkdir C:\Temp\decoy-test
 cargo run -p poisav-cli -- decoys plant --dir C:\Temp\decoy-test --count 5
 cargo run -p poisav-cli -- decoys verify
 cargo run -p poisav-cli -- decoys remove
@@ -47,7 +48,7 @@ cargo run -p poisav-cli -- decoys remove
 
 ## Repository layout
 
-- `crates/poisav-core`: shared types, configuration and policy
+- `crates/poisav-core`: placeholder for shared types; nothing uses it yet
 - `crates/poisav-decoys`: plants decoy files and keeps track of them
 - `crates/poisav-sensor-etw`: file-access sensor built on Event Tracing for Windows
 - `crates/poisav-trust`: trust checks based on code signer and install path

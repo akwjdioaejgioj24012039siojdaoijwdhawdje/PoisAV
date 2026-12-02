@@ -8,7 +8,7 @@ There are ten kinds of bait, all plain text or CSV for now: passwords, bank acco
 
 The contents are generated when the decoy is planted: random names, made-up passwords, IBAN-shaped numbers with random check digits and `example.com` addresses. Nothing is real. The templates also avoid formats that secret scanners look for, such as cloud access keys or private key blocks, so the repository and the decoys don't set off other security tools.
 
-Every decoy contains a unique canary token: 128 random bits written as hex. The token ties a file to its registry entry, and later lets the sensor recognise the decoy's contents if they turn up somewhere they shouldn't, for example in a file being uploaded.
+Every decoy contains a unique canary token: 128 random bits written as hex. The token ties a file to its registry entry. A later version could also use it to recognise a decoy's contents if they turn up somewhere they shouldn't, for example in a file being uploaded. Nothing does that yet.
 
 ## Names that sort first or last
 
@@ -19,7 +19,7 @@ So about half the decoys get a prefix that sorts before ordinary names, and some
 - Early: `!`, `!!`, `0_`, `00_`. NTFS lists names in upper-cased code-point order, so `!` and digits come before letters. An underscore sorts after capital letters, so it's no good for this.
 - Late: `zz_`, `zzz_`. These catch tools that walk folders in reverse.
 
-Names are picked from a pool per kind, so two installs don't share the same file names. The random number generator can be seeded, which keeps tests reproducible.
+Each name is picked at random from a small pool for its kind (three or four names), and the prefix is random too, so two installs usually end up with different file names. The random number generator can be seeded, which keeps tests reproducible.
 
 ## Why decoys aren't hidden
 
@@ -53,13 +53,14 @@ Operations:
 
 ## Where decoys go
 
-The library takes explicit folders, which keeps it testable. A helper, `user_target_folders`, looks up the user's Documents, Desktop and Pictures folders through Windows' known-folder API. The service will use it later; nothing calls it yet.
+The library takes explicit folders, which keeps it testable. A helper, `user_target_folders`, looks up the user's Documents, Desktop and Pictures folders through Windows' known-folder API. Nothing calls it yet: the service plants decoys only where an administrator points `poisav decoys plant --service`.
 
 ## Trying it
 
-The `poisav` CLI has developer commands. Use a throwaway folder:
+The `poisav` CLI has developer commands. Use a throwaway folder; it has to exist first:
 
 ```
+mkdir C:\Temp\decoy-test
 poisav decoys plant --dir C:\Temp\decoy-test --count 5
 poisav decoys list
 poisav decoys verify
