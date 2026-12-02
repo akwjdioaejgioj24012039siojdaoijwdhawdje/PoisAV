@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           revision="1.0" schemaVersion="1.0"
+                           xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>PoisAV</displayName>
+  <description>Settings for the PoisAV decoy-file ransomware trap.</description>
+  <resources>
+    <stringTable>
+      <string id="PoisAV">PoisAV</string>
+      <string id="SUPPORTED_PoisAV_0_1">PoisAV 0.1 or later</string>
+
+      <string id="WatchOnly">Run in watch-only mode</string>
+      <string id="WatchOnly_Help">Watch-only mode makes PoisAV report what it would have done (event 4000 in the Application log) without suspending, killing or quarantining anything.
+
+Enabled: watch-only is always on.
+Disabled: watch-only is always off, including during the first-install trial.
+Not configured: config.toml decides; if it doesn't, watch-only is on for the trial period after installation (see "Length of the watch-only trial") and then switches off by itself.
+
+Use watch-only to check for false alarms before letting PoisAV act.</string>
+
+      <string id="WatchOnlyDays">Length of the watch-only trial</string>
+      <string id="WatchOnlyDays_Help">How many days after installation PoisAV stays in watch-only mode before it starts protecting. 0 means no trial: PoisAV protects from the start.
+
+This only applies when "Run in watch-only mode" is not configured. The default is 7 days. When the trial ends PoisAV writes event 1002.</string>
+
+      <string id="DecoyFolders">Folders to keep decoys in</string>
+      <string id="DecoyFolders_Help">One folder per line. When the service starts, it plants five decoy files in each listed folder that has none yet, and checks the existing ones.
+
+Choose folders that ransomware is likely to reach early, such as shared document folders. Environment variables are not expanded; use full paths.</string>
+
+      <string id="ExtraAllowlist">Additional allowlist file</string>
+      <string id="ExtraAllowlist_Help">Full path to a TOML allowlist file whose rules are added after the built-in ones. Programs that match a rule are never suspended or killed when they touch a decoy (they are still logged).
+
+Use this for backup, indexing or sync software that reads every file. The file should be writable by administrators only.</string>
+
+      <string id="DisableAutostartCleanup">Leave autostart entries alone</string>
+      <string id="DisableAutostartCleanup_Help">After killing ransomware PoisAV normally removes the autostart entries (Run keys, scheduled tasks, services) that would start it again, and logs event 2104 for each.
+
+Enabled: PoisAV still kills the program and quarantines its file, but leaves autostart entries for you to review.
+Disabled or not configured: PoisAV removes them.</string>
+
+      <string id="LogRetentionDays">Keep JSON logs for</string>
+      <string id="LogRetentionDays_Help">How many days to keep the JSON-lines logs in %ProgramData%\PoisAV\Logs. Older files are deleted. The default is 30 days. The Windows Event Log keeps its own copy under its own size rules.</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="WatchOnlyDays">
+        <decimalTextBox refId="WatchOnlyDays_Value" defaultValue="7">Days:</decimalTextBox>
+      </presentation>
+      <presentation id="DecoyFolders">
+        <multiTextBox refId="DecoyFolders_Value">Folders (one per line):</multiTextBox>
+      </presentation>
+      <presentation id="ExtraAllowlist">
+        <textBox refId="ExtraAllowlist_Value">
+          <label>Allowlist file:</label>
+        </textBox>
+      </presentation>
+      <presentation id="LogRetentionDays">
+        <decimalTextBox refId="LogRetentionDays_Value" defaultValue="30">Days:</decimalTextBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

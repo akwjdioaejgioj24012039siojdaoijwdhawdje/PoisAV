@@ -39,4 +39,5 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
+roxmltree = "0.20"
 tempfile = "3"
