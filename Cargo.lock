@@ -341,6 +341,16 @@ dependencies = [
 [[package]]
 name = "poisav-response"
 version = "0.1.0"
+dependencies = [
+ "hex",
+ "poisav-trust",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "windows",
+]
 
 [[package]]
 name = "poisav-sensor-etw"
