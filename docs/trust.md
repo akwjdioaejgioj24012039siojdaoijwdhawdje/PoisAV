@@ -199,4 +199,4 @@ Decision:  warn the user
 - **Signer names, not certificates.** Rules match the leaf certificate's subject name. A stolen or fraudulently issued certificate with the same name would pass. Pinning certificate thumbprints or issuer chains is a possible later step.
 - **The path is the one the sensor saw.** If a process's image is replaced on disk after it started, the check reads the new file. The cache key changes, but the running code may differ from the file.
 - **Hijacked trusted programs.** A signed, protected, allowlisted program that has been injected into is still ignored. The allowlist is kept small for that reason.
-- **Parent information** isn't wired in yet; the sensor doesn't supply it. `--parent` lets it be tested by hand.
+- **Parent information** comes from the service, not the sensor: it looks up the parent's image when an event arrives, and only if the parent started before the child (see [service.md](service.md#the-pipeline)). `poisav trust check` takes it by hand with `--parent`.

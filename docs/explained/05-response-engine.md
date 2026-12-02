@@ -22,7 +22,7 @@ PoisAV freezes the whole branch:
 
 1. It freezes the suspicious program first, so it can't start any new helpers.
 2. It lists the programs that program started, and freezes them.
-3. It looks again for anything *those* started, and repeats until nothing new turns up.
+3. It looks again for anything *those* started, and repeats until nothing new turns up (at most four rounds).
 
 There's a trap here. Each program is identified by a number, its **process id**, and Windows reuses these numbers once a program ends. So if a program's recorded parent has exited, a completely unrelated program might now have the parent's old number. To avoid freezing an innocent bystander, PoisAV checks the start times: a real child can't have started before its parent. Anything that fails the check is left alone.
 
@@ -47,7 +47,7 @@ Collecting this while the program is frozen matters: nothing can change, close o
 ## 4. Carrying out the decision
 
 - **Ignore**: write it in the log. Nothing is frozen.
-- **Warn**: freeze, gather evidence, then let it continue, and tell the user.
+- **Warn**: freeze, gather evidence, then let it continue, and log a warning.
 - **Suspend and ask**: freeze, gather evidence, and leave it frozen while the user decides. If nobody answers, it **stays frozen**. PoisAV will never kill a program just because nobody replied: a frozen program can't do harm, and the user may want it.
 - **Kill**: freeze, gather evidence, then end every program in the branch (helpers first, so none is left running on its own), and clean up.
 
@@ -102,7 +102,7 @@ In testing on the development PC, PoisAV froze a test program and its two helper
 ## 8. Limits
 
 - **What's done is done.** PoisAV reacts when a decoy is touched. Files encrypted before that moment stay encrypted. That's why decoys are named to sort first in folders: ransomware usually works through files in order, so it reaches a decoy early.
-- **It runs with the user's rights.** Without administrator rights, PoisAV can't freeze a program running as administrator, or another user's program. Some specially protected programs refuse even administrators. Malware running deep inside Windows (as a driver) is out of reach entirely.
+- **Rights matter.** The PoisAV service runs as LocalSystem. Run by hand without administrator rights, `poisav respond` can't freeze a program running as administrator, or another user's program. Some specially protected programs refuse even administrators. Malware running deep inside Windows (as a driver) is out of reach entirely.
 - **Some helpers aren't in the tree.** A program can ask Windows to start another program on its behalf, through a scheduled task, a service or a management tool. That helper's parent is then a Windows component, not the malware, so it isn't part of the family tree.
 - **Freezing isn't a lock.** Another program with enough rights can unfreeze it.
 - **Autostart cleanup covers the common places, not all of them.** More obscure hiding places (WMI subscriptions, certain registry keys, browser extensions) aren't checked yet, and neither are entries that start the file indirectly through a script.

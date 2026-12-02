@@ -88,12 +88,13 @@ The sensor ignores its own process by default, so PoisAV reading its own decoys 
 - **Dropped events.** If the system produces events faster than the sensor consumes them, ETW drops whole buffers and counts them as lost. At the measured load (2000 decoy reads in under 0.1 s, on top of normal desktop activity) nothing was lost. Much heavier load is still untested. A future version should read the session's lost-event count and raise an alert, because heavy file activity is itself suspicious.
 - **Memory-mapped files.** A program that maps a file into memory reads it through page faults, not read requests. Not yet tested; it may only show the Create.
 - **Process attribution.** The process id comes from the event header. For synchronous I/O that is the caller. Some operations, such as lazy writes from the cache or closes after the last handle goes away, can be attributed to the System process (pid 4). Kernel-level ransomware is out of scope.
-- **Needs admin.** This is fine for the eventual Windows service, which runs as LocalSystem. Developers must run `poisav watch` from an elevated terminal.
+- **Needs admin.** The PoisAV service runs as LocalSystem, so it has these rights. Developers must run `poisav watch` from an elevated terminal.
 
 ## Running it
 
 ```
 # elevated terminal
+mkdir C:\Temp\bait
 poisav decoys plant --dir C:\Temp\bait --count 5
 poisav watch
 ```
@@ -104,11 +105,11 @@ Live tests (elevated):
 cargo test -p poisav-sensor-etw --test live_etw -- --ignored --nocapture --test-threads=1
 ```
 
-`reading_a_decoy_is_reported_within_two_seconds` plants a decoy, starts the sensor, reads the file and expects a `Read` (or `Open`) within two seconds. `throughput_and_latency` reads decoys 2000 times and prints how many reads were reported and the kernel-to-sensor delay.
+`reading_a_decoy_is_reported_within_two_seconds` plants a decoy, starts the sensor, reads the file and expects a `Read` (or `Open`) within two seconds. `throughput_and_latency` reads decoys 2000 times and prints how many reads were reported and the kernel-to-sensor delay. `lone_reads_arrive_quickly` is described under [The fix](#the-fix).
 
 ## Measurements
 
-Pois ran the live tests three times on 2 December 2026 on an Acer Nitro laptop running Windows 11, with Rust 1.100.1, all as unoptimized debug builds. Runs 1 and 2 used the code before the flush fix described below; run 3 used the fix (commit e6cb0be). Release-build numbers are still to be measured.
+Pois ran the live tests three times on 2 December 2026 on an Acer Nitro laptop running Windows 11, with Rust 1.100.1, all as unoptimized debug builds. Runs 1 and 2 used the code before the flush fix described below; run 3 used the fix (commit 9a25f6e). Release-build numbers are still to be measured.
 
 | | Run 1 (before fix) | Run 2 (before fix) | Run 3 (after fix) |
 |---|---|---|---|
@@ -124,16 +125,16 @@ Pois ran the live tests three times on 2 December 2026 on an Acer Nitro laptop r
 
 What the numbers show:
 
-- **Bursts are fast and complete.** In both runs every one of 2000 reads was reported, with a typical delay of 3 to 12 ms.
+- **Bursts are fast and complete.** In every run all 2000 reads were reported. The median delay was 12.12 ms and 3.38 ms before the fix, and 0.871 ms after it.
 - **Cached reads are seen.** Rereading five small files 2000 times is almost certainly served from the file cache after the first read of each, and every read still produced a Read event. So Kernel-File reports cached reads, not just reads that go to disk. Memory-mapped reads are still untested.
-- **No loss at this load.** Nothing was dropped in either run.
-- **Two outliers point to a systematic delay.** In both runs the first read took about 0.52 s. In run 2, the last batch of the burst arrived about 450 ms late. A random hiccup would not land on the same half second twice.
+- **No loss at this load.** No read was missing in any run. Run 3, the first to record ETW's loss counters, reported 0 lost events and 0 lost buffers.
+- **Two outliers point to a systematic delay.** In runs 1 and 2 the first read took about 0.52 s. In run 2, the last batch of the burst arrived about 450 ms late. A random hiccup would not land on the same half second twice.
 
 ### Why the half-second
 
 ETW hands a real-time consumer a buffer only when it is **full**, or when the session's **flush timer** fires. The flush timer is set in whole seconds, minimum one, and ticks from the moment the session starts.
 
-The live test starts the session at *t* = 0, waits 1.5 s, then reads the decoy. The Read event lands in a nearly empty buffer at about *t* = 1.5 s and waits for the next tick at *t* = 2 s: about **0.5 s**. That explains why the first read took 520 to 528 ms in both runs. It is the test's 1.5 s warm-up meeting a 1 s timer, not the session "warming up".
+The live test starts the session at *t* = 0, waits 1.5 s, then reads the decoy. The Read event lands in a nearly empty buffer at about *t* = 1.5 s and waits for the next tick at *t* = 2 s: about **0.5 s**. That explains why the first read took 520 to 528 ms in runs 1 and 2. It is the test's 1.5 s warm-up meeting a 1 s timer, not the session "warming up".
 
 The same applies to the end of a burst. In run 2 the burst finished part-way through a buffer, and those last events waited for the next tick (max 448 ms, last event at 527 ms). In run 1 enough unrelated file activity happened to fill that buffer quickly, so it didn't show.
 
