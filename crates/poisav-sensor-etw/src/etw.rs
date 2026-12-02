@@ -5,8 +5,16 @@
 //! on Windows 11 (`wevtutil gp Microsoft-Windows-Kernel-File /ge /gm` and
 //! `Get-WinEvent -ListProvider Microsoft-Windows-Kernel-File`). See docs/sensor.md.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use windows::core::HSTRING;
+use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::System::Diagnostics::Etw::{
+    ControlTraceW, CONTROLTRACE_HANDLE, EVENT_TRACE_CONTROL_FLUSH, EVENT_TRACE_PROPERTIES,
+};
 
 use ferrisetw::parser::{Parser, Pointer};
 use ferrisetw::provider::{EventFilter, Provider};
@@ -62,16 +70,72 @@ pub mod event_ids {
 /// 100-nanosecond ticks between 1601-01-01 (the FILETIME epoch) and 1970-01-01.
 const FILETIME_UNIX_OFFSET_100NS: i64 = 116_444_736_000_000_000;
 
+/// How often the session's partly filled buffers are pushed to us by default.
+///
+/// ETW hands events to a real-time consumer one buffer at a time: when a buffer is
+/// full, or when the session's flush timer fires (at most once a second). On a quiet
+/// machine a lone decoy read can sit in a half-empty buffer until the next tick,
+/// which is where the ~0.5 s delays measured on 2 Dec 2026 came from. Flushing
+/// explicitly every 100 ms caps that wait.
+pub const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Loss counters ETW reports for the session.
+#[derive(Debug, Default)]
+pub struct LostEvents {
+    events: AtomicU32,
+    realtime_buffers: AtomicU32,
+}
+
+impl LostEvents {
+    /// Events ETW could not store because every buffer was full.
+    pub fn events(&self) -> u32 {
+        self.events.load(Ordering::Relaxed)
+    }
+    /// Whole buffers dropped before the consumer read them.
+    pub fn realtime_buffers(&self) -> u32 {
+        self.realtime_buffers.load(Ordering::Relaxed)
+    }
+}
+
+struct Flusher {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
 /// The ETW event source.
-#[derive(Default)]
 pub struct EtwSource {
     trace: Option<UserTrace>,
+    flush_interval: Option<Duration>,
+    flusher: Option<Flusher>,
+    lost: Arc<LostEvents>,
+}
+
+impl Default for EtwSource {
+    fn default() -> Self {
+        EtwSource {
+            trace: None,
+            flush_interval: Some(DEFAULT_FLUSH_INTERVAL),
+            flusher: None,
+            lost: Arc::default(),
+        }
+    }
 }
 
 impl EtwSource {
-    /// A source that has not started yet.
+    /// A source that has not started yet, flushing every [`DEFAULT_FLUSH_INTERVAL`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Changes the explicit flush interval; `None` relies on ETW's own 1 s timer.
+    pub fn with_flush_interval(mut self, interval: Option<Duration>) -> Self {
+        self.flush_interval = interval;
+        self
+    }
+
+    /// Loss counters, updated on every explicit flush.
+    pub fn lost_events(&self) -> &LostEvents {
+        &self.lost
     }
 }
 
@@ -114,11 +178,13 @@ impl EventSource for EtwSource {
             })
             .build();
 
-        // File activity is bursty; give ETW room so it doesn't drop events.
+        // Small buffers fill (and so reach us) sooner; many of them leave room for
+        // bursts so ETW doesn't drop events: 16 KB x up to 512 = 8 MB.
         let properties = TraceProperties {
-            buffer_size: 64,
-            min_buffer: 32,
-            max_buffer: 256,
+            buffer_size: 16,
+            min_buffer: 64,
+            max_buffer: 512,
+            flush_timer: Duration::from_secs(1),
             ..Default::default()
         };
         let trace = UserTrace::new()
@@ -128,10 +194,35 @@ impl EventSource for EtwSource {
             .start_and_process()
             .map_err(|e| SensorError::Etw(format!("{e:?}")))?;
         self.trace = Some(trace);
+
+        if let Some(interval) = self.flush_interval {
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread = {
+                let stop = stop.clone();
+                let lost = self.lost.clone();
+                std::thread::Builder::new()
+                    .name("poisav-etw-flush".into())
+                    .spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            std::thread::sleep(interval);
+                            if let Some((events, buffers)) = flush_session(SESSION_NAME) {
+                                lost.events.store(events, Ordering::Relaxed);
+                                lost.realtime_buffers.store(buffers, Ordering::Relaxed);
+                            }
+                        }
+                    })
+                    .map_err(|e| SensorError::Etw(format!("starting flush thread: {e}")))?
+            };
+            self.flusher = Some(Flusher { stop, thread });
+        }
         Ok(())
     }
 
     fn stop(&mut self) {
+        if let Some(flusher) = self.flusher.take() {
+            flusher.stop.store(true, Ordering::Relaxed);
+            let _ = flusher.thread.join();
+        }
         if let Some(trace) = self.trace.take() {
             let _ = trace.stop();
         }
@@ -147,6 +238,31 @@ impl Drop for EtwSource {
 /// How many events the session has delivered so far (for diagnostics).
 pub fn events_handled(source: &EtwSource) -> usize {
     source.trace.as_ref().map_or(0, |t| t.events_handled())
+}
+
+/// Asks ETW to hand over every partly filled buffer of the named session now
+/// (`EVENT_TRACE_CONTROL_FLUSH`). Returns the session's (events lost, real-time
+/// buffers lost) counters, which the same call reports.
+fn flush_session(name: &str) -> Option<(u32, u32)> {
+    // EVENT_TRACE_PROPERTIES must be followed by room for the session name. Use u64s
+    // so the struct is suitably aligned.
+    const NAME_BYTES: usize = 1024 * 2;
+    let total = size_of::<EVENT_TRACE_PROPERTIES>() + NAME_BYTES;
+    let mut buf = vec![0u64; total.div_ceil(8)];
+    let props = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
+    // SAFETY: `buf` is zeroed, aligned and large enough for the struct plus the
+    // name area; it outlives the call.
+    unsafe {
+        (*props).Wnode.BufferSize = total as u32;
+        (*props).LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+        let status = ControlTraceW(
+            CONTROLTRACE_HANDLE { Value: 0 },
+            &HSTRING::from(name),
+            props,
+            EVENT_TRACE_CONTROL_FLUSH,
+        );
+        (status == ERROR_SUCCESS).then(|| ((*props).EventsLost, (*props).RealTimeBuffersLost))
+    }
 }
 
 fn parse(record: &EventRecord, locator: &SchemaLocator) -> Option<RawFileEvent> {

@@ -110,6 +110,12 @@ fn throughput_and_latency() {
     let read_time = started.elapsed();
     let (reads, mut latencies) = collector.join().unwrap();
     let total = started.elapsed();
+    let lost = sensor.source().lost_events();
+    println!(
+        "ETW loss counters: {} events, {} real-time buffers",
+        lost.events(),
+        lost.realtime_buffers()
+    );
     sensor.stop();
 
     latencies.sort();
@@ -133,5 +139,42 @@ fn throughput_and_latency() {
     assert!(
         reads * 10 >= ROUNDS * 9,
         "fewer than 90% of reads were reported"
+    );
+}
+
+/// A quiet machine is the worst case for delivery delay: a single event sits in a
+/// half-empty buffer until something flushes it. This reads one decoy at a time,
+/// with pauses, and reports how long each read took to arrive.
+#[test]
+#[ignore = "needs administrator rights and a live ETW session"]
+fn lone_reads_arrive_quickly() {
+    const READS: usize = 10;
+    let (_dir, paths, set) = plant(1);
+    let (sensor, rx) = start(set);
+    std::thread::sleep(WARM_UP);
+
+    let mut delays = Vec::with_capacity(READS);
+    for _ in 0..READS {
+        let started = Instant::now();
+        std::fs::read(&paths[0]).unwrap();
+        let got = loop {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(a) if a.kind == AccessKind::Read => break Some(started.elapsed()),
+                Ok(_) => continue,
+                Err(_) => break None,
+            }
+        };
+        delays.push(got.expect("a lone read was not reported within 2 seconds"));
+        // Pause so the next read starts against an idle session.
+        std::thread::sleep(Duration::from_millis(350));
+    }
+    sensor.stop();
+
+    let max = delays.iter().max().copied().unwrap_or_default();
+    let mut sorted = delays.clone();
+    sorted.sort();
+    println!(
+        "lone read delays: {delays:?}\nmedian {:?}, max {max:?}",
+        sorted[READS / 2]
     );
 }

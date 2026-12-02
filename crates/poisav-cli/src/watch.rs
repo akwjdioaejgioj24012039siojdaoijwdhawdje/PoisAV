@@ -59,7 +59,14 @@ pub fn run(registry: &Path, opens: bool) -> Result<ExitCode, Box<dyn Error>> {
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+    let lost = sensor.source().lost_events();
+    let (lost_events, lost_buffers) = (lost.events(), lost.realtime_buffers());
     sensor.stop();
+    if lost_events + lost_buffers > 0 {
+        println!(
+            "Warning: ETW lost {lost_events} events and {lost_buffers} buffers while watching."
+        );
+    }
     println!("Stopped.");
     Ok(ExitCode::SUCCESS)
 }

@@ -43,6 +43,11 @@ impl<S: EventSource> Sensor<S> {
         Ok((Sensor { source }, rx))
     }
 
+    /// The event source, for diagnostics such as loss counters.
+    pub fn source(&self) -> &S {
+        &self.source
+    }
+
     /// Stops the sensor. Also happens on drop.
     pub fn stop(mut self) {
         self.source.stop();

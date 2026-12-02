@@ -88,7 +88,7 @@ A sensor that cries wolf gets switched off. Several choices keep the output mean
 Being honest about limits matters as much as the features:
 
 - **Detection, not prevention.** See section 7.
-- **A short delay.** ETW hands events over in batches. In the measurements below, a read normally reached the sensor in about 12 ms. The first event after starting took about half a second, and a lone event on a quiet machine can wait up to a second for the next batch.
+- **A short delay.** ETW hands events over in batches. Bursts arrived in a few milliseconds, but before the fix in section 9 a lone read on a quiet machine could wait up to about a second. With the fix it should be about a tenth of a second at most; this still needs re-measuring.
 - **Events can be lost** under extreme load, if events arrive faster than they're read. Windows counts the losses. In the test below none were lost, but heavier load hasn't been tried. A future version will watch that count, because a sudden flood of file activity is itself a warning sign.
 - **Memory-mapped reads** (a program mapping a file into memory instead of reading it) may show up only as an open. Not yet tested.
 - **Some operations are credited to "System"** rather than the real program, for example writes that Windows' cache flushes later.
@@ -96,15 +96,27 @@ Being honest about limits matters as much as the features:
 
 ## 9. How fast is it?
 
-Pois ran the two live tests as administrator on 2 December 2026, on an Acer Nitro laptop with Windows 11. The program was an unoptimized debug build, so a release build should be at least as fast; those numbers are still to be measured.
+Pois ran the live tests twice as administrator on 2 December 2026, on an Acer Nitro laptop with Windows 11. Both were unoptimized debug builds, run before the fix described below.
 
-- **The very first read** was reported after **0.52 seconds**. That one is slow because the recording has only just started: Windows is still switching the provider on and handing over its first batch of events.
-- **After that**, in a burst of **2000 reads** of decoys, **all 2000 were reported**. Nothing was missed, even though the reads took less than a tenth of a second in total.
-- **The usual delay** between the kernel noticing a read and the sensor knowing about it was **about 12 milliseconds** (median 12.1 ms). 95% arrived within 16 ms, and the slowest took 16.4 ms.
+| | Run 1 | Run 2 |
+|---|---|---|
+| Reads in the burst that were reported | 2000 of 2000 | 2000 of 2000 |
+| Usual delay (median) | 12.1 ms | 3.4 ms |
+| 95% arrived within | 16.1 ms | 4.3 ms |
+| Slowest in the burst | 16.4 ms | 448 ms |
+| First read after starting | 0.52 s | 0.53 s |
 
-In everyday terms: once PoisAV is running, a program that opens and reads a decoy is spotted within a few hundredths of a second. That's well before a person could notice anything, and it gives the response step time to act while ransomware is still near the first files in a folder.
+**The good news.** In a burst of 2000 reads, **nothing was missed**, and the usual delay was a few thousandths of a second. Rereading the same small files 2000 times almost certainly came from Windows' file cache rather than the disk, and every read was still reported. So programs can't hide a read by relying on the cache.
 
-The test also answered a question from section 8. Rereading the same small files 2000 times almost certainly came from Windows' file cache rather than the disk, and every read was still reported. So programs can't hide a read by relying on the cache.
+**The odd part.** Twice, the first read took just over half a second. Once, the last few reads of a burst also arrived about half a second late. A random hiccup wouldn't hit the same half second twice, so something systematic was going on.
+
+**The cause.** ETW doesn't send events one by one. It collects them in small containers called buffers, and hands a buffer over when it's full, or when a timer goes off once a second. A single read on an otherwise quiet machine only fills a tiny part of a buffer, so it waits for the timer. The test started recording, waited 1.5 seconds and then read the decoy. The timer's next tick came at 2 seconds, so the read waited about half a second. It was the same wait both times because the test always did the same thing. At the end of the burst in run 2, the last few reads were stuck in a half-full buffer in exactly the same way.
+
+**Why it matters.** On a quiet computer, a thief opening a single decoy could have gone unnoticed for up to a second. That's too slow for a tripwire.
+
+**The fix.** PoisAV now tells Windows "hand over whatever you have" ten times a second, instead of waiting for the once-a-second timer. It also uses smaller buffers that fill up, and get handed over, sooner. The same call reports how many events Windows had to drop, so PoisAV can warn if it ever falls behind. A new test reads a decoy ten times with pauses in between, the worst case, and reports each delay.
+
+**Still to measure.** The fix needs another administrator run to confirm it. The expectation is that a lone read is now seen within about a tenth of a second, and that the half-second outliers are gone. Release-build numbers are also still to come.
 
 ## 10. Glossary
 

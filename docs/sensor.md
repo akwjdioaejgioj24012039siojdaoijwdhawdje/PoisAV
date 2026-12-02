@@ -54,7 +54,7 @@ Version 0 of these events has `ThreadId` (a pointer-sized field) in place of `Is
 
 - **Keywords:** FILEIO | CREATE | READ | WRITE | DELETE_PATH | RENAME_SETLINK_PATH. FILEIO is needed because Close, SetDelete and Rename are only enabled by it.
 - **Event-ID filter:** FILEIO also turns on many events we don't need, such as directory listings and metadata queries. An event-ID filter (12, 14, 15, 16, 18, 19, 26, 27) drops those inside the kernel, before they reach the buffers.
-- **Buffers:** 64 KB each, 32 minimum, 256 maximum, flushed every second.
+- **Buffers:** 16 KB each, 64 minimum, 512 maximum. ETW flushes them once a second on its own, and the sensor also forces a flush every 100 ms (see [The fix](#the-fix)).
 - **Named session:** `PoisAV-FileSensor`. ETW sessions outlive the process that started them, so on start the sensor stops any stale session with the same name. Stopping the sensor, or dropping it, stops the session. `poisav watch` stops it on Ctrl+C.
 - **Admin rights:** kernel providers can only be enabled by an elevated process. The sensor checks the process token first and returns a clear `NotElevated` error rather than a raw ETW failure.
 
@@ -84,7 +84,7 @@ The sensor ignores its own process by default, so PoisAV reading its own decoys 
 ## Limits
 
 - **After the fact.** ETW reports an operation after the kernel has handled it. A user-mode sensor can't block the first read or write; it can only react quickly. This is the trade-off accepted in [ADR 0001](adr/0001-user-mode-first.md). Decoys that sort first keep the damage before the reaction small.
-- **Delivery delay.** Real-time sessions deliver events in buffers, flushed at least once a second. Measured steady-state delay is about 12 ms (see [Measurements](#measurements)). The first event after the session starts took about half a second. When the machine is quiet, a lone event can wait for the one-second flush.
+- **Delivery delay.** Real-time sessions deliver events one buffer at a time, when it is full or flushed. Bursts arrived in 3 to 12 ms. Before the flush fix, a lone event could wait up to about a second (see [Measurements](#measurements)). With the forced 100 ms flush it should wait about 100 ms at most; this still needs re-measuring.
 - **Dropped events.** If the system produces events faster than the sensor consumes them, ETW drops whole buffers and counts them as lost. At the measured load (2000 decoy reads in under 0.1 s, on top of normal desktop activity) nothing was lost. Much heavier load is still untested. A future version should read the session's lost-event count and raise an alert, because heavy file activity is itself suspicious.
 - **Memory-mapped files.** A program that maps a file into memory reads it through page faults, not read requests. Not yet tested; it may only show the Create.
 - **Process attribution.** The process id comes from the event header. For synchronous I/O that is the caller. Some operations, such as lazy writes from the cache or closes after the last handle goes away, can be attributed to the System process (pid 4). Kernel-level ransomware is out of scope.
@@ -108,18 +108,40 @@ cargo test -p poisav-sensor-etw --test live_etw -- --ignored --nocapture --test-
 
 ## Measurements
 
-Pois ran the live tests on 2 December 2026 on an Acer Nitro laptop running Windows 11, with Rust 1.100.1. This was an unoptimized debug build; release-build numbers are still to be measured.
+Pois ran the live tests twice on 2 December 2026 on an Acer Nitro laptop running Windows 11, with Rust 1.100.1. Both were unoptimized debug builds of the code *before* the flush fix described below; release-build numbers are still to be measured.
 
-| Test | Result |
-|---|---|
-| First decoy read after the session started | Reported as `Read` after 520.9 ms |
-| 2000 decoy reads (one open, read and close each) | Done in 88.5 ms |
-| Read events reported | 2000 of 2000 (100%), all received 103.3 ms after the first read |
-| Kernel-to-sensor delay | median 12.12 ms, 95th percentile 16.09 ms, max 16.38 ms |
+| | Run 1 | Run 2 |
+|---|---|---|
+| First decoy read after the session started | 520.9 ms | 527.99 ms |
+| 2000 decoy reads (one open, read and close each) | 88.5 ms | 79.22 ms |
+| Read events reported | 2000 of 2000 (100%) | 2000 of 2000 (100%) |
+| Last event received, measured from the first read | 103.3 ms | 526.98 ms |
+| Kernel-to-sensor delay, median | 12.12 ms | 3.38 ms |
+| Kernel-to-sensor delay, 95th percentile | 16.09 ms | 4.33 ms |
+| Kernel-to-sensor delay, max | 16.38 ms | **448.33 ms** |
 
-How to read these:
+What the numbers show:
 
-- **The first event is slower** because the session is still warming up. The provider is being enabled and the first buffer has to fill or be flushed. The test waits 1.5 s after starting before reading, and the first event still took about half a second.
-- **Steady state is about 12 ms** from the kernel logging the read to the sensor holding a `DecoyAccess`. The spread is small: 95% arrived within 16 ms.
-- **Cached reads are seen.** Rereading five small files 2000 times is almost certainly served from the file cache after the first read of each, and every read still produced a Read event. So Kernel-File reports cached reads, not just reads that go to disk. This settles one open question for normal reads; memory-mapped reads are still untested.
-- **No loss at this load.** 2000 events in under a tenth of a second were all delivered.
+- **Bursts are fast and complete.** In both runs every one of 2000 reads was reported, with a typical delay of 3 to 12 ms.
+- **Cached reads are seen.** Rereading five small files 2000 times is almost certainly served from the file cache after the first read of each, and every read still produced a Read event. So Kernel-File reports cached reads, not just reads that go to disk. Memory-mapped reads are still untested.
+- **No loss at this load.** Nothing was dropped in either run.
+- **Two outliers point to a systematic delay.** In both runs the first read took about 0.52 s. In run 2, the last batch of the burst arrived about 450 ms late. A random hiccup would not land on the same half second twice.
+
+### Why the half-second
+
+ETW hands a real-time consumer a buffer only when it is **full**, or when the session's **flush timer** fires. The flush timer is set in whole seconds, minimum one, and ticks from the moment the session starts.
+
+The live test starts the session at *t* = 0, waits 1.5 s, then reads the decoy. The Read event lands in a nearly empty buffer at about *t* = 1.5 s and waits for the next tick at *t* = 2 s: about **0.5 s**. That explains why the first read took 520 to 528 ms in both runs. It is the test's 1.5 s warm-up meeting a 1 s timer, not the session "warming up".
+
+The same applies to the end of a burst. In run 2 the burst finished part-way through a buffer, and those last events waited for the next tick (max 448 ms, last event at 527 ms). In run 1 enough unrelated file activity happened to fill that buffer quickly, so it didn't show.
+
+On a real, quiet machine this means **a lone decoy read could wait up to about a second** before the sensor sees it. That is too slow for a ransomware tripwire.
+
+### The fix
+
+- **Explicit flushes.** The ETW source starts a small thread that calls `ControlTraceW(EVENT_TRACE_CONTROL_FLUSH)` on the session every 100 ms (`DEFAULT_FLUSH_INTERVAL`). Each call pushes partly filled buffers to the consumer, so a lone event should wait at most about 100 ms. The interval is configurable with `EtwSource::with_flush_interval`.
+- **Smaller buffers:** 16 KB each instead of 64 KB, so they fill and get delivered sooner under moderate load. There are more of them (64 minimum, 512 maximum, 8 MB in total), so bursts still have room.
+- **Loss counters.** The same flush call returns the session's lost-event and lost-buffer counts. `EtwSource::lost_events()` exposes them, `poisav watch` warns on exit if any were lost, and the throughput test prints them.
+- **New live test.** `lone_reads_arrive_quickly` reads a decoy ten times with pauses in between, the worst case for this delay, and prints each delay.
+
+**The fix needs re-measuring with an admin run.** The expectation is lone reads arriving in roughly 100 ms or less and no more ~0.5 s outliers. A flush every 100 ms is cheap, but its CPU cost should be checked too.
