@@ -1,7 +1,9 @@
 //! `poisav`: the administrator command-line tool for PoisAV.
 //!
-//! For now it has developer commands for the decoy manager, the file sensor,
-//! the trust engine, the response engine and the quarantine vault.
+//! It controls the PoisAV service (`status`, `incidents`, `decide`, `service
+//! install`, ...) through its admin pipe, and has developer commands that use
+//! the decoy manager, the sensor, the trust engine, the response engine and the
+//! quarantine vault directly.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -9,6 +11,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
 
+mod admin;
 mod quarantine;
 mod respond;
 mod trust;
@@ -18,17 +21,65 @@ mod watch;
 #[derive(Debug, Parser)]
 #[command(name = "poisav", version)]
 struct Cli {
+    /// The service's pipe (for testing).
+    #[arg(long, global = true, hide = true, default_value = poisav_service::config::DEFAULT_PIPE)]
+    pipe: String,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Is the service running, and is anything waiting for a decision? Needs an
+    /// elevated prompt.
+    Status {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List incidents: one per process that touched decoys. Needs elevation.
+    Incidents {
+        /// Include incidents that were only logged (allowlisted programs, watch-only).
+        #[arg(long)]
+        all: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print one incident in full, with its evidence, as JSON. Needs elevation.
+    Evidence {
+        /// Incident id, from `poisav incidents`.
+        id: u64,
+    },
+    /// Answer an incident waiting for a decision: kill or resume the frozen
+    /// program. Needs elevation.
+    Decide {
+        /// Incident id, from `poisav incidents`.
+        id: u64,
+        /// What to do.
+        #[arg(value_enum)]
+        choice: admin::ChoiceArg,
+    },
+    /// Switch the service's watch-only mode on or off until it restarts. Needs
+    /// elevation.
+    WatchOnly {
+        #[arg(value_enum)]
+        switch: admin::Switch,
+    },
+    /// Install, remove, start or stop the PoisAV Windows service.
+    Service {
+        #[command(subcommand)]
+        command: admin::ServiceCommand,
+    },
     /// Developer commands for decoy files.
     Decoys {
         /// The decoy registry file.
         #[arg(long, global = true, default_value = "poisav-decoys.json")]
         registry: PathBuf,
+        /// Ask the running service instead (plant and verify only; uses the
+        /// service's registry).
+        #[arg(long, global = true)]
+        service: bool,
         #[command(subcommand)]
         command: DecoysCommand,
     },
@@ -54,6 +105,10 @@ enum Command {
     Quarantine {
         #[command(flatten)]
         vault: quarantine::VaultArgs,
+        /// Ask the running service instead (list and restore only; uses the
+        /// service's vault).
+        #[arg(long, global = true)]
+        service: bool,
         #[command(subcommand)]
         command: quarantine::QuarantineCommand,
     },
@@ -82,16 +137,43 @@ enum DecoysCommand {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let pipe = cli.pipe.as_str();
     let result = match cli.command {
-        Command::Decoys { registry, command } => {
-            run_decoys(&registry, command).map_err(|e| e.to_string())
-        }
+        Command::Status { json } => admin::status(pipe, json),
+        Command::Incidents { all, json } => admin::incidents(pipe, all, json),
+        Command::Evidence { id } => admin::evidence(pipe, id),
+        Command::Decide { id, choice } => admin::decide(pipe, id, choice),
+        Command::WatchOnly { switch } => admin::watch_only(pipe, switch),
+        Command::Service { command } => admin::service(command),
+        Command::Decoys {
+            service: true,
+            command,
+            ..
+        } => match command {
+            DecoysCommand::Plant { dir, count } => admin::decoys_plant(pipe, dir, count),
+            DecoysCommand::Verify => admin::decoys_verify(pipe),
+            _ => Err("with --service, only `plant` and `verify` are available".into()),
+        },
+        Command::Decoys {
+            registry, command, ..
+        } => run_decoys(&registry, command).map_err(|e| e.to_string()),
         Command::Trust { command } => trust::run(command),
         Command::Respond(args) => respond::run(args),
         Command::Watch { registry, opens } => {
             watch::run(&registry, opens).map_err(|e| e.to_string())
         }
-        Command::Quarantine { vault, command } => quarantine::run(&vault, command),
+        Command::Quarantine {
+            service: true,
+            command,
+            ..
+        } => match command {
+            quarantine::QuarantineCommand::List => admin::quarantine_list(pipe),
+            quarantine::QuarantineCommand::Restore { id, to, force } => {
+                admin::quarantine_restore(pipe, id, to, force)
+            }
+            _ => Err("with --service, only `list` and `restore` are available".into()),
+        },
+        Command::Quarantine { vault, command, .. } => quarantine::run(&vault, command),
     };
     match result {
         Ok(code) => code,
@@ -191,7 +273,12 @@ mod tests {
     fn parses_plant() {
         let cli = Cli::try_parse_from(["poisav", "decoys", "plant", "--dir", "x", "--count", "3"])
             .unwrap();
-        let Command::Decoys { registry, command } = cli.command else {
+        let Command::Decoys {
+            registry,
+            command,
+            service: false,
+        } = cli.command
+        else {
             panic!("expected decoys");
         };
         assert_eq!(registry, PathBuf::from("poisav-decoys.json"));
@@ -261,7 +348,7 @@ mod tests {
             "v",
         ])
         .unwrap();
-        let Command::Quarantine { vault, command } = cli.command else {
+        let Command::Quarantine { vault, command, .. } = cli.command else {
             panic!("expected quarantine");
         };
         assert_eq!(vault.vault, Some(PathBuf::from("v")));
@@ -269,6 +356,51 @@ mod tests {
             command,
             quarantine::QuarantineCommand::Restore { ref id, force: false, .. } if id == "123-abcd"
         ));
+    }
+
+    #[test]
+    fn parses_service_commands() {
+        let cli = Cli::try_parse_from(["poisav", "decide", "7", "kill"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Decide {
+                id: 7,
+                choice: admin::ChoiceArg::Kill
+            }
+        ));
+        assert_eq!(cli.pipe, poisav_service::config::DEFAULT_PIPE);
+        let cli = Cli::try_parse_from(["poisav", "incidents", "--all"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Incidents {
+                all: true,
+                json: false
+            }
+        ));
+        let cli = Cli::try_parse_from(["poisav", "status", "--pipe", "p"]).unwrap();
+        assert_eq!(cli.pipe, "p");
+        let cli = Cli::try_parse_from(["poisav", "watch-only", "on"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::WatchOnly {
+                switch: admin::Switch::On
+            }
+        ));
+        let cli = Cli::try_parse_from(["poisav", "service", "install"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Service {
+                command: admin::ServiceCommand::Install { exe: None }
+            }
+        ));
+        let cli = Cli::try_parse_from(["poisav", "quarantine", "list", "--service"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Quarantine { service: true, .. }
+        ));
+        let cli = Cli::try_parse_from(["poisav", "decoys", "--service", "verify"]).unwrap();
+        assert!(matches!(cli.command, Command::Decoys { service: true, .. }));
+        assert!(Cli::try_parse_from(["poisav", "decide", "7", "maybe"]).is_err());
     }
 
     #[test]
