@@ -84,8 +84,8 @@ The sensor ignores its own process by default, so PoisAV reading its own decoys 
 ## Limits
 
 - **After the fact.** ETW reports an operation after the kernel has handled it. A user-mode sensor can't block the first read or write; it can only react quickly. This is the trade-off accepted in [ADR 0001](adr/0001-user-mode-first.md). Decoys that sort first keep the damage before the reaction small.
-- **Delivery delay.** Real-time sessions deliver events in buffers, flushed at least once a second. Expect up to about a second of delay when the machine is quiet; busy buffers flush sooner.
-- **Dropped events.** If the system produces events faster than the sensor consumes them, ETW drops whole buffers and counts them as lost. The event-ID filter, the larger buffers and the cheap per-event work reduce this, but can't rule it out under extreme load. A future version should read the session's lost-event count and raise an alert, because heavy file activity is itself suspicious.
+- **Delivery delay.** Real-time sessions deliver events in buffers, flushed at least once a second. Measured steady-state delay is about 12 ms (see [Measurements](#measurements)). The first event after the session starts took about half a second. When the machine is quiet, a lone event can wait for the one-second flush.
+- **Dropped events.** If the system produces events faster than the sensor consumes them, ETW drops whole buffers and counts them as lost. At the measured load (2000 decoy reads in under 0.1 s, on top of normal desktop activity) nothing was lost. Much heavier load is still untested. A future version should read the session's lost-event count and raise an alert, because heavy file activity is itself suspicious.
 - **Memory-mapped files.** A program that maps a file into memory reads it through page faults, not read requests. Not yet tested; it may only show the Create.
 - **Process attribution.** The process id comes from the event header. For synchronous I/O that is the caller. Some operations, such as lazy writes from the cache or closes after the last handle goes away, can be attributed to the System process (pid 4). Kernel-level ransomware is out of scope.
 - **Needs admin.** This is fine for the eventual Windows service, which runs as LocalSystem. Developers must run `poisav watch` from an elevated terminal.
@@ -105,3 +105,21 @@ cargo test -p poisav-sensor-etw --test live_etw -- --ignored --nocapture --test-
 ```
 
 `reading_a_decoy_is_reported_within_two_seconds` plants a decoy, starts the sensor, reads the file and expects a `Read` (or `Open`) within two seconds. `throughput_and_latency` reads decoys 2000 times and prints how many reads were reported and the kernel-to-sensor delay.
+
+## Measurements
+
+Pois ran the live tests on 2 December 2026 on an Acer Nitro laptop running Windows 11, with Rust 1.100.1. This was an unoptimized debug build; release-build numbers are still to be measured.
+
+| Test | Result |
+|---|---|
+| First decoy read after the session started | Reported as `Read` after 520.9 ms |
+| 2000 decoy reads (one open, read and close each) | Done in 88.5 ms |
+| Read events reported | 2000 of 2000 (100%), all received 103.3 ms after the first read |
+| Kernel-to-sensor delay | median 12.12 ms, 95th percentile 16.09 ms, max 16.38 ms |
+
+How to read these:
+
+- **The first event is slower** because the session is still warming up. The provider is being enabled and the first buffer has to fill or be flushed. The test waits 1.5 s after starting before reading, and the first event still took about half a second.
+- **Steady state is about 12 ms** from the kernel logging the read to the sensor holding a `DecoyAccess`. The spread is small: 95% arrived within 16 ms.
+- **Cached reads are seen.** The 2000 reads all hit the file cache after the first one, and every one produced a Read event. So Kernel-File reports cached reads, not just reads that go to disk. This settles one open question for normal reads; memory-mapped reads are still untested.
+- **No loss at this load.** 2000 events in under a tenth of a second were all delivered.

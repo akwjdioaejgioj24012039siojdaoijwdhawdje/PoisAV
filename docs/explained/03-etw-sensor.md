@@ -88,13 +88,25 @@ A sensor that cries wolf gets switched off. Several choices keep the output mean
 Being honest about limits matters as much as the features:
 
 - **Detection, not prevention.** See section 7.
-- **Up to about a second of delay** when the machine is quiet. ETW hands events over in batches and flushes them at least once a second.
-- **Events can be lost** under extreme load, if events arrive faster than they're read. Windows counts the losses. A future version will watch that count, because a sudden flood of file activity is itself a warning sign.
+- **A short delay.** ETW hands events over in batches. In the measurements below, a read normally reached the sensor in about 12 ms. The first event after starting took about half a second, and a lone event on a quiet machine can wait up to a second for the next batch.
+- **Events can be lost** under extreme load, if events arrive faster than they're read. Windows counts the losses. In the test below none were lost, but heavier load hasn't been tried. A future version will watch that count, because a sudden flood of file activity is itself a warning sign.
 - **Memory-mapped reads** (a program mapping a file into memory instead of reading it) may show up only as an open. Not yet tested.
 - **Some operations are credited to "System"** rather than the real program, for example writes that Windows' cache flushes later.
 - **A rename's path field** hasn't yet been confirmed as the old or the new name. The sensor mostly relies on the coat-check ticket instead.
 
-## 9. Glossary
+## 9. How fast is it?
+
+Pois ran the two live tests as administrator on 2 December 2026, on an Acer Nitro laptop with Windows 11. The program was an unoptimized debug build, so a release build should be at least as fast; those numbers are still to be measured.
+
+- **The very first read** was reported after **0.52 seconds**. That one is slow because the recording has only just started: Windows is still switching the provider on and handing over its first batch of events.
+- **After that**, in a burst of **2000 reads** of decoys, **all 2000 were reported**. Nothing was missed, even though the reads took less than a tenth of a second in total.
+- **The usual delay** between the kernel noticing a read and the sensor knowing about it was **about 12 milliseconds** (median 12.1 ms). 95% arrived within 16 ms, and the slowest took 16.4 ms.
+
+In everyday terms: once PoisAV is running, a program that opens and reads a decoy is spotted within a few hundredths of a second. That's well before a person could notice anything, and it gives the response step time to act while ransomware is still near the first files in a folder.
+
+The test also answered a question from section 8. Every one of the 2000 reads came from Windows' file cache rather than the disk, and every one was still reported. So programs can't hide a read by relying on the cache.
+
+## 10. Glossary
 
 - **ETW (Event Tracing for Windows):** Windows' built-in system for reporting what's happening inside it.
 - **Provider:** one source of ETW events, for example Microsoft-Windows-Kernel-File.
