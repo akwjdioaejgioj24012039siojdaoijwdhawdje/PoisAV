@@ -16,4 +16,5 @@ poisav-decoys = { path = "../poisav-decoys" }
 poisav-sensor-etw = { path = "../poisav-sensor-etw" }
 poisav-trust = { path = "../poisav-trust" }
 poisav-response = { path = "../poisav-response" }
+poisav-vault = { path = "../poisav-vault" }
 serde_json = "1"

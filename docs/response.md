@@ -26,7 +26,7 @@ pid + Decision ──► Ignore? ──yes──► log only
     Warn       SuspendAndAsk               Kill
    resume     stay frozen, emit       terminate tree (children first)
               UserDecisionRequest     ─► autostart cleanup (exact image)
-                                      ─► quarantine (stub for now)
+                                      ─► quarantine (encrypted vault)
 ```
 
 Everything is recorded in a `ResponseReport`: the outcome, a plain-language step log, the evidence, which pids were suspended and killed, autostart removals with undo data, and any pending user decision.
@@ -102,7 +102,7 @@ HKLM keys, all-users Startup, most tasks and all services need administrator rig
 
 ## Quarantine
 
-Kill hands the executable to a `Quarantine` trait. The encrypted vault comes in step 6; for now `StubQuarantine` only records the path and leaves the file in place.
+Kill hands the executable, and the reason, to a `Quarantine` trait. The real implementation is the encrypted vault in `poisav-vault` (see [vault.md](vault.md)); `StubQuarantine` only records the path, for tests and as a fallback when the vault can't be opened.
 
 ## Safety rails
 
@@ -181,4 +181,3 @@ Process 18180 is the console host (`conhost.exe`) that Windows started for the h
 - **Suspended isn't stuck forever.** Another process with enough rights can resume the tree. Code injected into the process afterwards, by another process, may still be able to run.
 - **Pid-reuse window.** Between a snapshot and an `OpenProcess`, a process can exit and its pid be reused. The creation-time check catches this for children, but an attacker who can make PoisAV target a reused root pid could, in principle, redirect it. The service will open a handle when the event arrives to close this gap.
 - **Autostart cleanup is a first pass.** It doesn't cover WMI event subscriptions, Winlogon/AppInit/IFEO keys, browser extensions, or a command that launches the file indirectly (a script or `rundll32`). Task re-registration on undo uses the saved XML with no stored credentials, so a task that ran as another account may need its password re-entered.
-- **Quarantine is a stub** until the vault exists: the file is left where it is.

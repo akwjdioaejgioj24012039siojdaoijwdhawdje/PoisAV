@@ -1,15 +1,23 @@
 //! Handing a killed program's executable to quarantine.
 //!
-//! The encrypted vault comes in a later step. Until then, [`StubQuarantine`] only
-//! records which files would have been quarantined.
+//! The real implementation is the encrypted vault in `poisav-vault`.
+//! [`StubQuarantine`] only records which files would have been quarantined, for
+//! tests and as a fallback when the vault can't be opened.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Somewhere to lock away a malicious executable.
 pub trait Quarantine {
-    /// Quarantines `image`. Returns a description of what was done.
-    fn quarantine(&self, image: &Path) -> Result<String, String>;
+    /// Quarantines `image`; `reason` says why, for the record. Returns a
+    /// description of what was done.
+    fn quarantine(&self, image: &Path, reason: &str) -> Result<String, String>;
+}
+
+impl<Q: Quarantine + ?Sized> Quarantine for Box<Q> {
+    fn quarantine(&self, image: &Path, reason: &str) -> Result<String, String> {
+        (**self).quarantine(image, reason)
+    }
 }
 
 /// Records paths and does nothing else.
@@ -26,12 +34,12 @@ impl StubQuarantine {
 }
 
 impl Quarantine for StubQuarantine {
-    fn quarantine(&self, image: &Path) -> Result<String, String> {
+    fn quarantine(&self, image: &Path, _reason: &str) -> Result<String, String> {
         if let Ok(mut r) = self.recorded.lock() {
             r.push(image.to_path_buf());
         }
         Ok(format!(
-            "recorded {} for quarantine (the vault isn't built yet, so the file was left in place)",
+            "recorded {} for quarantine (stub quarantine: the file was left in place)",
             image.display()
         ))
     }

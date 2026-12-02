@@ -1,7 +1,7 @@
 //! `poisav`: the administrator command-line tool for PoisAV.
 //!
 //! For now it has developer commands for the decoy manager, the file sensor,
-//! the trust engine and the response engine.
+//! the trust engine, the response engine and the quarantine vault.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
 
+mod quarantine;
 mod respond;
 mod trust;
 mod watch;
@@ -39,6 +40,13 @@ enum Command {
     /// Suspend, warn about or kill a process by hand (for testing the response
     /// engine). Refuses critical Windows processes.
     Respond(respond::RespondArgs),
+    /// List, restore or delete quarantined files.
+    Quarantine {
+        #[command(flatten)]
+        vault: quarantine::VaultArgs,
+        #[command(subcommand)]
+        command: quarantine::QuarantineCommand,
+    },
     /// Watch decoys live and print every access. Needs administrator rights.
     Watch {
         /// The decoy registry file.
@@ -80,6 +88,7 @@ fn main() -> ExitCode {
         }
         Command::Trust { command } => trust::run(command),
         Command::Respond(args) => respond::run(args),
+        Command::Quarantine { vault, command } => quarantine::run(&vault, command),
         Command::Watch { registry, opens } => {
             watch::run(&registry, opens).map_err(|e| e.to_string())
         }
@@ -237,6 +246,29 @@ mod tests {
         assert_eq!(args.pid, 42);
         assert_eq!(args.decision, respond::DecisionArg::Kill);
         assert!(args.watch_only);
+    }
+
+    #[test]
+    fn parses_quarantine_restore() {
+        let cli = Cli::try_parse_from([
+            "poisav",
+            "quarantine",
+            "restore",
+            "123-abcd",
+            "--to",
+            "x.exe",
+            "--vault",
+            "v",
+        ])
+        .unwrap();
+        let Command::Quarantine { vault, command } = cli.command else {
+            panic!("expected quarantine");
+        };
+        assert_eq!(vault.vault, Some(PathBuf::from("v")));
+        assert!(matches!(
+            command,
+            quarantine::QuarantineCommand::Restore { ref id, force: false, .. } if id == "123-abcd"
+        ));
     }
 
     #[test]

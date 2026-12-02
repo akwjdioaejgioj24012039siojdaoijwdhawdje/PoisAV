@@ -392,7 +392,16 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
                 .push(format!("no autostart entries run {}", image.display()));
         }
         r.remediation = Some(rem);
-        let q = match self.quarantine.quarantine(&image) {
+        let reason = match &r.evidence {
+            Some(e) => format!(
+                "killed by PoisAV (process {}, evidence captured at {} ms): {}",
+                e.pid,
+                e.captured_unix_ms,
+                e.reasons.join("; ")
+            ),
+            None => format!("killed by PoisAV (process {})", r.pid),
+        };
+        let q = match self.quarantine.quarantine(&image, &reason) {
             Ok(s) => s,
             Err(e) => format!("quarantine failed: {e}"),
         };
