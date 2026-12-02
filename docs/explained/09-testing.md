@@ -61,11 +61,11 @@ The simulator writes down every step it takes, with a precise time: "at this mil
 From that it reports:
 
 - **Ordinary files touched before the kill:** the number of real documents the attacker started on. This is the "files lost" figure; for the encrypt attack, the test also counts how many were actually scrambled.
-- **Files before the first decoy:** how far the attacker got before it reached a decoy at all. PoisAV gives decoys names that sort to the top of a folder listing (starting with `!` or `0_`), because most ransomware goes through files in order. When a decoy sorts to the bottom instead, this number shows the cost.
+- **Files before the first decoy:** how far the attacker got before it reached a decoy at all. PoisAV gives decoys names that sort to the top of a folder listing (starting with `!` or `0_`, for example), because most ransomware goes through files in order. When a decoy sorts to the bottom instead, this number shows the cost.
 - **Detection time** and **time to kill:** milliseconds from the first decoy access to PoisAV noticing it and to the program being dead.
 - **How long it kept going:** from the simulator's own clock, how long it carried on after touching its first decoy.
 
-The simulator pauses briefly (50 milliseconds) between files in the test. Real ransomware is faster, but the pause makes the measurement meaningful: without it, a 60-file folder would be finished before any security tool could react, and the number would say nothing about PoisAV. With the pause, "files touched after the first decoy" converts directly into time, and that time tells you how much damage faster ransomware would do. If PoisAV needs 0.1 seconds to stop a program, ransomware that scrambles 100 files a second loses about 10 files' worth of time.
+The simulator pauses briefly (50 milliseconds) between files in the test. Real ransomware is faster, but the pause makes the measurement meaningful: without it, a 60-file folder would be finished before any security tool could react, and the number would say nothing about PoisAV. With the pause, "files touched after the first decoy" converts directly into time, and that time tells you how much damage faster ransomware would do. If PoisAV needs 0.1 seconds to stop a program, ransomware that scrambles 100 files a second gets through about 10 more files.
 
 ## 5. What these tests don't prove
 
