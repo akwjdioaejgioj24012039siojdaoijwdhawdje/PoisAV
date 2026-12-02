@@ -271,6 +271,7 @@ fn fixture(watch_only: bool, on_timeout: TimeoutAction) -> Fixture {
             watch_only,
             ask_timeout: Duration::from_secs(60),
             on_timeout,
+            autostart_cleanup: true,
         },
     )
     // The test process isn't in the fake process table.

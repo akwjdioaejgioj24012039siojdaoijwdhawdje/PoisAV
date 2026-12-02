@@ -115,6 +115,7 @@ fn build_pipeline(config: &Config, log: &Logger) -> Result<WindowsPipeline, Stri
             watch_only: config.watch_only,
             ask_timeout: config.ask_timeout,
             on_timeout: config.on_timeout,
+            autostart_cleanup: true,
         },
     );
     Ok(Pipeline::new(

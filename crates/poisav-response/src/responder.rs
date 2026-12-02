@@ -34,6 +34,9 @@ pub struct ResponseOptions {
     pub ask_timeout: Duration,
     /// What to do when that time runs out. There is deliberately no "kill" option.
     pub on_timeout: TimeoutAction,
+    /// After a kill, remove autostart entries that run the same file. On by
+    /// default; an administrator can turn it off by policy.
+    pub autostart_cleanup: bool,
 }
 
 impl Default for ResponseOptions {
@@ -42,6 +45,7 @@ impl Default for ResponseOptions {
             watch_only: false,
             ask_timeout: Duration::from_secs(120),
             on_timeout: TimeoutAction::StaySuspended,
+            autostart_cleanup: true,
         }
     }
 }
@@ -166,6 +170,11 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
         self.options.watch_only = on;
     }
 
+    /// Turns autostart cleanup after a kill on or off.
+    pub fn set_autostart_cleanup(&mut self, on: bool) {
+        self.options.autostart_cleanup = on;
+    }
+
     /// The process operations, e.g. for checking results.
     pub fn os(&self) -> &O {
         &self.os
@@ -241,7 +250,11 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
                             "watch-only: executable is in a protected folder; no autostart cleanup or quarantine".into(),
                         );
                     } else if let Some(image) = &evidence.image {
-                        let rem = remediate(&self.autostarts, image, true, self.env);
+                        let rem = if self.options.autostart_cleanup {
+                            remediate(&self.autostarts, image, true, self.env)
+                        } else {
+                            RemediationReport::default()
+                        };
                         for e in &rem.would_remove {
                             r.log
                                 .push(format!("watch-only: would remove {}", e.location));
@@ -388,7 +401,13 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
             ));
             return;
         }
-        let rem = remediate(&self.autostarts, &image, false, self.env);
+        let rem = if self.options.autostart_cleanup {
+            remediate(&self.autostarts, &image, false, self.env)
+        } else {
+            r.log
+                .push("autostart cleanup is turned off by policy; entries were left alone".into());
+            RemediationReport::default()
+        };
         for x in &rem.removed {
             r.log
                 .push(format!("removed autostart: {}", x.entry.location));
@@ -397,7 +416,7 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
             r.log
                 .push(format!("could not remove autostart {}: {why}", e.location));
         }
-        if rem.removed.is_empty() && rem.failed.is_empty() {
+        if self.options.autostart_cleanup && rem.removed.is_empty() && rem.failed.is_empty() {
             r.log
                 .push(format!("no autostart entries run {}", image.display()));
         }
@@ -594,6 +613,19 @@ mod tests {
             .filter(|c| c.starts_with("terminate"))
             .collect();
         assert_eq!(order, vec!["terminate 12", "terminate 11", "terminate 10"]);
+    }
+
+    #[test]
+    fn kill_without_autostart_cleanup_leaves_entries_alone() {
+        let mut r = setup(false);
+        r.set_autostart_cleanup(false);
+        let rep = r.respond(10, Decision::Kill, &[]);
+        assert_eq!(rep.outcome, Outcome::Killed);
+        assert!(rep.remediation.unwrap().removed.is_empty());
+        assert_eq!(r.autostarts().entries().len(), 2);
+        assert!(rep.log.iter().any(|l| l.contains("turned off by policy")));
+        // Quarantine still happens.
+        assert_eq!(r.quarantine().recorded().len(), 1);
     }
 
     #[test]
