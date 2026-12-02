@@ -10,7 +10,8 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 - [x] Decoy manager: plants and tracks bait files (developer commands only, see [docs/decoys.md](docs/decoys.md))
 - [x] File-access sensor (ETW): reports reads, writes, renames and deletes of decoys (`poisav watch`, needs admin; see [docs/sensor.md](docs/sensor.md))
 - [x] Trust engine: signer, install location, allowlist and decision table (`poisav trust check`, see [docs/trust.md](docs/trust.md))
-- [ ] Response: suspend, evidence, kill, quarantine
+- [x] Response engine: suspend the process tree, evidence, kill, autostart cleanup (`poisav respond`, see [docs/response.md](docs/response.md))
+- [ ] Quarantine vault
 - [ ] Windows service, reports, installer
 
 ## What it will do

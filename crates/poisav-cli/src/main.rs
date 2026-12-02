@@ -1,7 +1,7 @@
 //! `poisav`: the administrator command-line tool for PoisAV.
 //!
-//! For now it has developer commands for the decoy manager, the file sensor
-//! and the trust engine.
+//! For now it has developer commands for the decoy manager, the file sensor,
+//! the trust engine and the response engine.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
 
+mod respond;
 mod trust;
 mod watch;
 
@@ -35,6 +36,9 @@ enum Command {
         #[command(subcommand)]
         command: trust::TrustCommand,
     },
+    /// Suspend, warn about or kill a process by hand (for testing the response
+    /// engine). Refuses critical Windows processes.
+    Respond(respond::RespondArgs),
     /// Watch decoys live and print every access. Needs administrator rights.
     Watch {
         /// The decoy registry file.
@@ -75,6 +79,7 @@ fn main() -> ExitCode {
             run_decoys(&registry, command).map_err(|e| e.to_string())
         }
         Command::Trust { command } => trust::run(command),
+        Command::Respond(args) => respond::run(args),
         Command::Watch { registry, opens } => {
             watch::run(&registry, opens).map_err(|e| e.to_string())
         }
@@ -212,6 +217,26 @@ mod tests {
         assert_eq!(exe, PathBuf::from("app.exe"));
         assert_eq!(parent, Some(PathBuf::from("explorer.exe")));
         assert_eq!(access, trust::AccessArg::Write);
+    }
+
+    #[test]
+    fn parses_respond() {
+        let cli = Cli::try_parse_from([
+            "poisav",
+            "respond",
+            "--pid",
+            "42",
+            "--decision",
+            "kill",
+            "--watch-only",
+        ])
+        .unwrap();
+        let Command::Respond(args) = cli.command else {
+            panic!("expected respond");
+        };
+        assert_eq!(args.pid, 42);
+        assert_eq!(args.decision, respond::DecisionArg::Kill);
+        assert!(args.watch_only);
     }
 
     #[test]
