@@ -98,11 +98,22 @@ pub fn status(pipe: &str, json: bool) -> Result<ExitCode, String> {
     println!(
         "  mode           {}",
         if s.watch_only {
-            "WATCH-ONLY (logs what it would do, acts on nothing)"
+            "WATCH-ONLY (logs what it would do as event 4000, acts on nothing)"
         } else {
             "protecting"
         }
     );
+    if !s.watch_only_reason.is_empty() {
+        println!("                 {}", s.watch_only_reason);
+    }
+    if let Some(end) = s.watch_only_trial_ends_unix_ms {
+        let now = poisav_service::pipeline::now_ms();
+        let days = end.saturating_sub(now) as f64 / 86_400_000.0;
+        println!(
+            "                 {days:.1} days left; protection switches on at {}",
+            when(end)
+        );
+    }
     match (&s.sensor_running, &s.sensor_problem) {
         (true, _) => println!("  sensor         running, {} decoys", s.decoys),
         (false, Some(p)) => println!("  sensor         NOT running: {p}"),
@@ -123,6 +134,19 @@ pub fn status(pipe: &str, json: bool) -> Result<ExitCode, String> {
         );
     }
     println!("  data folder    {}", s.data_dir.display());
+    println!();
+    println!("Settings (policy > config file > default):");
+    for setting in &s.settings {
+        println!(
+            "  {:<20} {:<12} {}",
+            setting.name,
+            format!("[{}]", setting.origin),
+            setting.value
+        );
+    }
+    for w in &s.settings_warnings {
+        println!("  warning: {w}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -269,8 +293,19 @@ fn default_service_exe() -> Result<PathBuf, String> {
 const DEFAULT_CONFIG: &str = r#"# PoisAV service settings. Every key is optional; these are the defaults.
 # Restart the service after changing this file.
 
-# Log what would be done, but never suspend, kill or remove anything.
-watch_only = false
+# Watch-only: log what would be done, but never suspend, kill or remove
+# anything. Unset (the default), it is on for the first `watch_only_days`
+# after installation and then switches off by itself. Set it to force it.
+# watch_only = true
+watch_only_days = 7
+# Folders the service keeps decoys in; it plants them at start if missing.
+# decoy_folders = ['C:\Users\Public\Documents']
+# Remove autostart entries that would start a killed program again.
+autostart_cleanup = true
+# JSON log: days to keep, size of one file, size of all files (MB).
+log_retention_days = 30
+log_max_file_mb = 10
+log_max_total_mb = 200
 # Also act on plain opens of a decoy (no read or write). Noisy.
 report_opens = false
 # How long a "suspend and ask" waits for `poisav decide`, in seconds.
@@ -288,6 +323,7 @@ max_incidents = 1000
 # undo_dir = "Undo"
 # log_dir = "Logs"
 # allowlist = "allowlist.toml"
+# extra_allowlist = "extra-allowlist.toml"
 "#;
 
 pub fn service(command: ServiceCommand) -> Result<ExitCode, String> {
@@ -300,8 +336,33 @@ pub fn service(command: ServiceCommand) -> Result<ExitCode, String> {
                 None => default_service_exe()?,
             };
             let exe = std::fs::canonicalize(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
-            install_data_dir(&poisav_service::config::Config::default_data_dir())?;
+            let data_dir = poisav_service::config::Config::default_data_dir();
+            install_data_dir(&data_dir)?;
+            // The watch-only trial counts from the first installation; a
+            // reinstall keeps the original date.
+            let state = poisav_service::policy::InstallState::load_or_create(
+                &data_dir,
+                poisav_service::pipeline::now_ms(),
+            )
+            .map_err(|e| format!("writing state.json: {e}"))?;
+            poisav_service::events::register_source(poisav_service::SERVICE_NAME)
+                .map_err(|e| format!("registering the PoisAV event source: {e}"))?;
             scm::install(&exe)?;
+            println!(
+                "Registered the event source \"PoisAV\" in the Application log (event ids in docs/logging.md)."
+            );
+            let (config, _) =
+                poisav_service::host::effective_config(&data_dir.join("config.toml"))?;
+            let wo = poisav_service::policy::watch_only_state(
+                &config,
+                state.installed_unix_ms,
+                poisav_service::pipeline::now_ms(),
+            );
+            println!(
+                "Watch-only is {}: {}.",
+                if wo.on { "ON" } else { "off" },
+                wo.reason
+            );
             println!("Installed the PoisAV service ({}).", exe.display());
             println!(
                 "It runs as LocalSystem, starts automatically (delayed) and restarts if it fails."
@@ -311,6 +372,8 @@ pub fn service(command: ServiceCommand) -> Result<ExitCode, String> {
         ServiceCommand::Uninstall => {
             require_elevation()?;
             scm::uninstall()?;
+            poisav_service::events::unregister_source(poisav_service::SERVICE_NAME)
+                .map_err(|e| format!("removing the PoisAV event source: {e}"))?;
             println!(
                 "Removed the PoisAV service. Its data folder ({}) was kept.",
                 poisav_service::config::Config::default_data_dir().display()
@@ -357,7 +420,9 @@ mod tests {
     #[test]
     fn the_sample_config_is_the_defaults() {
         let base = Path::new(r"C:\ProgramData\PoisAV");
-        let parsed = poisav_service::config::Config::parse(DEFAULT_CONFIG, base).unwrap();
+        let mut parsed = poisav_service::config::Config::parse(DEFAULT_CONFIG, base).unwrap();
+        // Only the origins differ: the sample spells the defaults out.
+        parsed.origins.clear();
         assert_eq!(parsed, poisav_service::config::Config::defaults(base));
     }
 

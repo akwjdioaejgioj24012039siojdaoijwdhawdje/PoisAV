@@ -23,13 +23,17 @@
 
 pub mod acl;
 pub mod api;
+pub mod clock;
 pub mod config;
+pub mod events;
 #[cfg(windows)]
 pub mod host;
 pub mod incidents;
+pub mod jsonlog;
 #[cfg(windows)]
 pub mod pipe;
 pub mod pipeline;
+pub mod policy;
 #[cfg(windows)]
 pub mod scm;
 
