@@ -1,0 +1,641 @@
+//! The whole chain with fakes: sensor events → trust engine (real decision table,
+//! fake signatures) → incident dedup → response engine (fake processes and
+//! autostarts) → quarantine (a real vault in a temp folder, or a recorder).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use poisav_response::{
+    AutostartEntry, AutostartLocation, AutostartStore, Guard, Hive, OsError, ProcessEntry,
+    ProcessOps, Quarantine, Responder, ResponseOptions, TcpConnection, TimeoutAction, Undo,
+};
+use poisav_sensor_etw::{AccessKind, DecoyAccess};
+use poisav_service::api::{self, Context, Request, Shared};
+use poisav_service::incidents::{Level, Observation, State};
+use poisav_service::pipeline::{next_incident_id, Choice, Pipeline, PipelineSettings};
+use poisav_trust::{
+    Allowlist, Locations, SignatureSource, SignatureStatus, SignatureVerifier, TrustEngine,
+};
+use poisav_vault::Vault;
+use serde_json::Value;
+
+// ---------- fakes ----------
+
+#[derive(Clone)]
+struct Proc {
+    parent: u32,
+    name: String,
+    created: u64,
+    image: PathBuf,
+    suspended: i32,
+    alive: bool,
+}
+
+#[derive(Default)]
+struct FakeOs {
+    procs: Mutex<BTreeMap<u32, Proc>>,
+}
+
+impl FakeOs {
+    fn add(&self, pid: u32, parent: u32, image: &str, created: u64) {
+        let name = image.rsplit('\\').next().unwrap().to_string();
+        self.procs.lock().unwrap().insert(
+            pid,
+            Proc {
+                parent,
+                name,
+                created,
+                image: PathBuf::from(image),
+                suspended: 0,
+                alive: true,
+            },
+        );
+    }
+    fn suspended(&self, pid: u32) -> i32 {
+        self.procs.lock().unwrap()[&pid].suspended
+    }
+    fn alive(&self, pid: u32) -> bool {
+        self.procs.lock().unwrap()[&pid].alive
+    }
+    fn exit(&self, pid: u32) {
+        self.procs.lock().unwrap().get_mut(&pid).unwrap().alive = false;
+    }
+    fn with<R>(&self, pid: u32, f: impl FnOnce(&mut Proc) -> R) -> Result<R, OsError> {
+        let mut procs = self.procs.lock().unwrap();
+        match procs.get_mut(&pid) {
+            Some(p) if p.alive => Ok(f(p)),
+            _ => Err(OsError::Gone(pid)),
+        }
+    }
+}
+
+impl ProcessOps for FakeOs {
+    fn processes(&self) -> Vec<ProcessEntry> {
+        self.procs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| p.alive)
+            .map(|(&pid, p)| ProcessEntry {
+                pid,
+                parent_pid: p.parent,
+                name: p.name.clone(),
+            })
+            .collect()
+    }
+    fn creation_time(&self, pid: u32) -> Option<u64> {
+        self.with(pid, |p| p.created).ok()
+    }
+    fn image_path(&self, pid: u32) -> Option<PathBuf> {
+        self.with(pid, |p| p.image.clone()).ok()
+    }
+    fn suspend(&self, pid: u32) -> Result<(), OsError> {
+        self.with(pid, |p| p.suspended += 1)
+    }
+    fn resume(&self, pid: u32) -> Result<(), OsError> {
+        self.with(pid, |p| p.suspended -= 1)
+    }
+    fn terminate(&self, pid: u32) -> Result<(), OsError> {
+        self.with(pid, |p| p.alive = false)
+    }
+    fn is_running(&self, pid: u32) -> bool {
+        self.with(pid, |_| ()).is_ok()
+    }
+    fn command_line(&self, pid: u32) -> Option<String> {
+        self.image_path(pid).map(|p| format!("\"{}\"", p.display()))
+    }
+    fn user(&self, _pid: u32) -> Option<String> {
+        Some(r"PC\user".into())
+    }
+    fn session_id(&self, _pid: u32) -> Option<u32> {
+        Some(1)
+    }
+    fn tcp_connections(&self, _pid: u32) -> Vec<TcpConnection> {
+        Vec::new()
+    }
+}
+
+/// Shares one FakeOs between the responder and the test.
+#[derive(Clone, Default)]
+struct SharedOs(Arc<FakeOs>);
+
+impl ProcessOps for SharedOs {
+    fn processes(&self) -> Vec<ProcessEntry> {
+        self.0.processes()
+    }
+    fn creation_time(&self, pid: u32) -> Option<u64> {
+        self.0.creation_time(pid)
+    }
+    fn image_path(&self, pid: u32) -> Option<PathBuf> {
+        self.0.image_path(pid)
+    }
+    fn suspend(&self, pid: u32) -> Result<(), OsError> {
+        self.0.suspend(pid)
+    }
+    fn resume(&self, pid: u32) -> Result<(), OsError> {
+        self.0.resume(pid)
+    }
+    fn terminate(&self, pid: u32) -> Result<(), OsError> {
+        self.0.terminate(pid)
+    }
+    fn is_running(&self, pid: u32) -> bool {
+        self.0.is_running(pid)
+    }
+    fn command_line(&self, pid: u32) -> Option<String> {
+        self.0.command_line(pid)
+    }
+    fn user(&self, pid: u32) -> Option<String> {
+        self.0.user(pid)
+    }
+    fn session_id(&self, pid: u32) -> Option<u32> {
+        self.0.session_id(pid)
+    }
+    fn tcp_connections(&self, pid: u32) -> Vec<TcpConnection> {
+        self.0.tcp_connections(pid)
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeAutostarts {
+    entries: Arc<Mutex<Vec<AutostartEntry>>>,
+}
+
+impl AutostartStore for FakeAutostarts {
+    fn entries(&self) -> Vec<AutostartEntry> {
+        self.entries.lock().unwrap().clone()
+    }
+    fn remove(&self, entry: &AutostartEntry) -> Result<Undo, String> {
+        let mut e = self.entries.lock().unwrap();
+        let before = e.len();
+        e.retain(|x| x != entry);
+        if e.len() == before {
+            return Err("changed".into());
+        }
+        let AutostartLocation::RegistryValue {
+            hive,
+            wow64_32,
+            key,
+            value,
+        } = entry.location.clone()
+        else {
+            return Err("unsupported in fake".into());
+        };
+        Ok(Undo::RegistryValue {
+            hive,
+            wow64_32,
+            key,
+            value,
+            kind: 1,
+            data: entry.command.clone().into_bytes(),
+        })
+    }
+    fn restore(&self, _undo: &Undo) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Records what was quarantined.
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<(PathBuf, String)>>>);
+
+impl Quarantine for Recorder {
+    fn quarantine(&self, image: &Path, reason: &str) -> Result<String, String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((image.to_path_buf(), reason.to_string()));
+        Ok("recorded".into())
+    }
+}
+
+/// Signed if installed under Windows or Program Files.
+struct FakeSigner;
+
+impl SignatureVerifier for FakeSigner {
+    fn verify(&self, path: &Path) -> SignatureStatus {
+        let p = path.to_string_lossy().to_ascii_lowercase();
+        if p.starts_with(r"c:\windows\") || p.starts_with(r"c:\program files\") {
+            SignatureStatus::Signed {
+                signer: "Test Publisher".into(),
+                source: SignatureSource::Embedded,
+                revocation_unchecked: false,
+            }
+        } else {
+            SignatureStatus::Unsigned
+        }
+    }
+}
+
+// ---------- fixture ----------
+
+const EXPLORER: &str = r"C:\Windows\explorer.exe";
+const RANSOM: &str = r"C:\Users\user\Downloads\invoice.exe";
+const EDITOR: &str = r"C:\Program Files\Editor\editor.exe";
+
+type TestPipeline = Pipeline<SharedOs, FakeAutostarts, Recorder, FakeSigner>;
+
+struct Fixture {
+    os: Arc<FakeOs>,
+    autostarts: FakeAutostarts,
+    quarantined: Recorder,
+    pipeline: TestPipeline,
+    evidence: tempfile::TempDir,
+}
+
+fn fixture(watch_only: bool, on_timeout: TimeoutAction) -> Fixture {
+    let os = Arc::new(FakeOs::default());
+    os.add(1000, 4, EXPLORER, 10);
+    os.add(500, 4, r"C:\Windows\System32\svchost.exe", 5);
+    let autostarts = FakeAutostarts::default();
+    let quarantined = Recorder::default();
+    let trust = Arc::new(TrustEngine::new(
+        FakeSigner,
+        Allowlist::parse("", |_| None).unwrap(),
+        Locations::new(
+            r"C:\Windows",
+            &[r"C:\Program Files"],
+            &[(r"C:\Users\user\Downloads", "Downloads")],
+            &[],
+        ),
+        Path::new(EXPLORER),
+    ));
+    let responder = Responder::new(
+        SharedOs(os.clone()),
+        autostarts.clone(),
+        quarantined.clone(),
+        trust.clone(),
+        ResponseOptions {
+            watch_only,
+            ask_timeout: Duration::from_secs(60),
+            on_timeout,
+        },
+    )
+    // The test process isn't in the fake process table.
+    .with_guard(Guard::new(1, None));
+    let evidence = tempfile::tempdir().unwrap();
+    let pipeline = Pipeline::new(
+        trust,
+        responder,
+        PipelineSettings {
+            dedup_window: Duration::from_secs(600),
+            max_incidents: 100,
+            ask_timeout: Duration::from_secs(60),
+            on_timeout,
+            evidence_dir: Some(evidence.path().to_path_buf()),
+            first_id: 1,
+        },
+    );
+    Fixture {
+        os,
+        autostarts,
+        quarantined,
+        pipeline,
+        evidence,
+    }
+}
+
+fn access(pid: u32, decoy: usize, kind: AccessKind) -> DecoyAccess {
+    DecoyAccess {
+        pid,
+        tid: pid + 1,
+        path: PathBuf::from(format!(r"C:\Users\user\Documents\!decoy-{decoy}.docx")),
+        kind,
+        timestamp: SystemTime::now(),
+    }
+}
+
+// ---------- tests ----------
+
+#[test]
+fn ransomware_writing_fifty_decoys_is_one_incident_killed_once() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    f.os.add(2001, 2000, r"C:\Windows\System32\cmd.exe", 21);
+    f.autostarts.entries.lock().unwrap().push(AutostartEntry {
+        location: AutostartLocation::RegistryValue {
+            hive: Hive::CurrentUser,
+            wow64_32: false,
+            key: r"Software\Microsoft\Windows\CurrentVersion\Run".into(),
+            value: "invoice".into(),
+        },
+        command: format!("\"{RANSOM}\" --quiet"),
+    });
+
+    let mut responses = 0;
+    for i in 0..50 {
+        let h = f.pipeline.handle(&access(2000, i, AccessKind::Write));
+        assert_eq!(h.incident, 1);
+        if i == 0 {
+            assert_eq!(h.level, Level::Kill);
+        }
+        // Later events arrive after the kill, like ETW events still in flight,
+        // when the process can no longer be identified. They join incident 1.
+        if h.observation.needs_response() {
+            responses += 1;
+        }
+    }
+    assert_eq!(responses, 1, "fifty accesses, one response");
+
+    let inc = f.pipeline.incident(1).unwrap();
+    assert_eq!(inc.state, State::Killed);
+    assert_eq!((inc.accesses, inc.distinct_decoys), (50, 50));
+    assert_eq!(inc.image.as_deref(), Some(Path::new(RANSOM)));
+    assert!(inc
+        .reasons
+        .iter()
+        .any(|r| r.contains("not digitally signed")));
+    assert!(
+        !f.os.alive(2000) && !f.os.alive(2001),
+        "the whole tree is gone"
+    );
+    assert!(f.os.alive(1000), "its parent, Explorer, is untouched");
+    // Cleanup ran: the Run entry for the same file is gone, and the file was
+    // quarantined exactly once, with a reason that links to the evidence.
+    assert!(f.autostarts.entries.lock().unwrap().is_empty());
+    let q = f.quarantined.0.lock().unwrap();
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].0, PathBuf::from(RANSOM));
+    assert!(q[0].1.contains("process 2000"), "{}", q[0].1);
+    // The evidence shows the parent chain.
+    let ev = inc.evidence().unwrap();
+    assert_eq!(ev.parents[0].name, "explorer.exe");
+}
+
+#[test]
+fn incidents_are_written_to_the_evidence_folder() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    for i in 0..3 {
+        f.pipeline.handle(&access(2000, i, AccessKind::Write));
+    }
+    assert!(f.pipeline.flush().is_empty());
+    let path = f.evidence.path().join("incident-1.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["state"], "killed");
+    assert_eq!(saved["accesses"], 3);
+    assert_eq!(saved["reports"][0]["outcome"], "Killed");
+    // Ids carry on after a restart.
+    assert_eq!(next_incident_id(f.evidence.path()), 2);
+    assert_eq!(next_incident_id(Path::new(r"C:\does\not\exist")), 1);
+}
+
+#[test]
+fn signed_program_writing_a_decoy_is_frozen_until_an_admin_decides() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(3000, 500, EDITOR, 30);
+    let h = f.pipeline.handle(&access(3000, 1, AccessKind::Write));
+    assert_eq!(h.level, Level::SuspendAndAsk);
+    let inc = f.pipeline.incident(h.incident).unwrap();
+    assert_eq!(inc.state, State::AwaitingUser);
+    assert!(inc.deadline_unix_ms.is_some());
+    assert_eq!(f.os.suspended(3000), 1);
+
+    // More writes don't suspend it again.
+    f.pipeline.handle(&access(3000, 2, AccessKind::Write));
+    assert_eq!(f.os.suspended(3000), 1);
+
+    let inc = f.pipeline.decide(h.incident, Choice::Resume).unwrap();
+    assert_eq!(inc.state, State::Resumed);
+    assert_eq!(f.os.suspended(3000), 0);
+    assert!(f.os.alive(3000));
+    // It can't be decided twice.
+    assert!(f.pipeline.decide(h.incident, Choice::Kill).is_err());
+    assert!(f.pipeline.decide(99, Choice::Kill).is_err());
+}
+
+#[test]
+fn an_admin_can_choose_kill() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(3000, 500, EDITOR, 30);
+    let id = f
+        .pipeline
+        .handle(&access(3000, 1, AccessKind::Delete))
+        .incident;
+    let inc = f.pipeline.decide(id, Choice::Kill).unwrap();
+    assert_eq!(inc.state, State::Killed);
+    assert!(inc
+        .reasons
+        .iter()
+        .all(|r| !r.contains("administrator chose")));
+    assert!(inc.notes.iter().any(|n| n.contains("Kill")));
+    assert!(!f.os.alive(3000));
+    // Installed in Program Files (protected): killed, but not quarantined and its
+    // autostarts left alone.
+    assert!(f.quarantined.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn deciding_after_the_process_exited_fails_cleanly() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(3000, 500, EDITOR, 30);
+    let id = f
+        .pipeline
+        .handle(&access(3000, 1, AccessKind::Write))
+        .incident;
+    f.os.exit(3000);
+    let err = f.pipeline.decide(id, Choice::Kill).unwrap_err();
+    assert!(err.contains("exited"), "{err}");
+    assert_eq!(f.pipeline.incident(id).unwrap().state, State::Gone);
+}
+
+#[test]
+fn reused_process_id_is_not_killed_by_an_old_decision() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(3000, 500, EDITOR, 30);
+    let id = f
+        .pipeline
+        .handle(&access(3000, 1, AccessKind::Write))
+        .incident;
+    // The process exits and an unrelated one gets the same id.
+    f.os.exit(3000);
+    f.os.add(3000, 500, r"C:\Windows\System32\notepad.exe", 99);
+    assert!(f.pipeline.decide(id, Choice::Kill).is_err());
+    assert!(f.os.alive(3000));
+}
+
+#[test]
+fn unanswered_question_stays_frozen_by_default() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(3000, 500, EDITOR, 30);
+    let id = f
+        .pipeline
+        .handle(&access(3000, 1, AccessKind::Write))
+        .incident;
+    let deadline = f.pipeline.incident(id).unwrap().deadline_unix_ms.unwrap();
+    assert!(f.pipeline.tick(deadline - 1).is_empty());
+    assert_eq!(f.pipeline.tick(deadline), vec![id]);
+    let inc = f.pipeline.incident(id).unwrap();
+    assert_eq!(inc.state, State::TimedOutSuspended);
+    assert_eq!(f.os.suspended(3000), 1);
+    // An admin can still decide later.
+    assert_eq!(
+        f.pipeline.decide(id, Choice::Resume).unwrap().state,
+        State::Resumed
+    );
+}
+
+#[test]
+fn unanswered_question_resumes_when_configured() {
+    let mut f = fixture(false, TimeoutAction::Resume);
+    f.os.add(3000, 500, EDITOR, 30);
+    let id = f
+        .pipeline
+        .handle(&access(3000, 1, AccessKind::Write))
+        .incident;
+    let deadline = f.pipeline.incident(id).unwrap().deadline_unix_ms.unwrap();
+    f.pipeline.tick(deadline);
+    assert_eq!(f.pipeline.incident(id).unwrap().state, State::Resumed);
+    assert_eq!(f.os.suspended(3000), 0);
+}
+
+#[test]
+fn reading_then_writing_escalates_the_same_incident() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    // Started from Explorer: reading is only a warning.
+    f.os.add(3000, 1000, EDITOR, 30);
+    let h = f.pipeline.handle(&access(3000, 1, AccessKind::Read));
+    assert_eq!(h.level, Level::Warn);
+    assert_eq!(f.pipeline.incident(1).unwrap().state, State::Warned);
+    assert_eq!(f.os.suspended(3000), 0, "warned and resumed");
+
+    let h = f.pipeline.handle(&access(3000, 2, AccessKind::Write));
+    assert_eq!(h.observation, Observation::Escalate(1));
+    let inc = f.pipeline.incident(1).unwrap();
+    assert_eq!(inc.state, State::AwaitingUser);
+    assert_eq!(inc.reports.len(), 2);
+    assert_eq!(f.os.suspended(3000), 1);
+}
+
+#[test]
+fn watch_only_acts_on_nothing_and_can_be_switched_off() {
+    let mut f = fixture(true, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    let h = f.pipeline.handle(&access(2000, 1, AccessKind::Write));
+    assert_eq!(h.level, Level::Kill);
+    assert_eq!(f.pipeline.incident(1).unwrap().state, State::WatchOnly);
+    assert!(f.os.alive(2000));
+    assert_eq!(f.os.suspended(2000), 0);
+    assert!(f.quarantined.0.lock().unwrap().is_empty());
+
+    f.pipeline.set_watch_only(false);
+    assert!(!f.pipeline.watch_only());
+    f.os.add(2100, 1000, RANSOM, 40);
+    f.pipeline.handle(&access(2100, 1, AccessKind::Write));
+    assert!(!f.os.alive(2100));
+}
+
+#[test]
+fn a_program_that_exited_is_recorded_without_acting() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    // pid 7777 isn't in the process table: it has already exited.
+    let h = f.pipeline.handle(&access(7777, 1, AccessKind::Write));
+    // Unidentified program: suspend-and-ask, but it is gone.
+    assert_eq!(h.level, Level::SuspendAndAsk);
+    assert_eq!(f.pipeline.incident(h.incident).unwrap().state, State::Gone);
+}
+
+#[test]
+fn the_api_drives_the_pipeline() {
+    let f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(3000, 500, EDITOR, 30);
+    let os = f.os.clone();
+    let pipeline = Mutex::new(f.pipeline);
+    pipeline
+        .lock()
+        .unwrap()
+        .handle(&access(3000, 1, AccessKind::Write));
+
+    let vault_dir = tempfile::tempdir().unwrap();
+    let registry_dir = tempfile::tempdir().unwrap();
+    let registry = registry_dir.path().join("decoys.json");
+    let vd = vault_dir.path().to_path_buf();
+    let open_vault = move || Ok(Vault::with_key(&vd, [7u8; 32]));
+    let shared = Shared {
+        started_unix_ms: 1,
+        ..Default::default()
+    };
+    shared.decoys.store(5, Ordering::SeqCst);
+    let ctx = Context {
+        shared: &shared,
+        registry: &registry,
+        data_dir: Path::new(r"C:\ProgramData\PoisAV"),
+        vault: &open_vault,
+    };
+    let call = |r: Request| api::handle(&pipeline, &ctx, r).into_result();
+
+    let status = call(Request::Status).unwrap();
+    assert_eq!(status["decoys"], 5);
+    assert_eq!(status["accesses"], 1);
+    assert_eq!(status["pending"], serde_json::json!([1]));
+    assert_eq!(status["watch_only"], false);
+
+    let list = call(Request::Incidents { all: false }).unwrap();
+    assert_eq!(list[0]["id"], 1);
+    assert_eq!(list[0]["state"], "awaiting_user");
+    assert_eq!(list[0]["level"], "suspend_and_ask");
+
+    let full = call(Request::Evidence { id: 1 }).unwrap();
+    assert_eq!(full["reports"][0]["evidence"]["pid"], 3000);
+    assert!(call(Request::Evidence { id: 42 }).is_err());
+
+    let decided = call(Request::Decide {
+        id: 1,
+        choice: Choice::Kill,
+    })
+    .unwrap();
+    assert_eq!(decided["state"], "killed");
+    assert!(!os.alive(3000));
+
+    assert_eq!(
+        call(Request::SetWatchOnly { on: true }).unwrap()["watch_only"],
+        true
+    );
+    assert!(pipeline.lock().unwrap().watch_only());
+
+    // Quarantine goes to the vault.
+    let file = vault_dir.path().join("sample.bin");
+    std::fs::write(&file, b"sample").unwrap();
+    let item = Vault::with_key(vault_dir.path(), [7u8; 32])
+        .quarantine(&file, "test")
+        .unwrap();
+    let items = call(Request::QuarantineList).unwrap();
+    assert_eq!(items[0]["id"], item.id.as_str());
+    let restored = call(Request::QuarantineRestore {
+        id: item.id.clone(),
+        to: None,
+        force: false,
+    })
+    .unwrap();
+    assert_eq!(restored["id"], item.id.as_str());
+    assert_eq!(std::fs::read(&file).unwrap(), b"sample");
+
+    // Decoys: plant into a folder, the sensor is told to reload, verify sees them.
+    let folder = tempfile::tempdir().unwrap();
+    let planted = call(Request::DecoysPlant {
+        dir: folder.path().to_path_buf(),
+        count: 2,
+    });
+    match planted {
+        Ok(v) => {
+            assert_eq!(v["planted"].as_array().unwrap().len(), 2);
+            assert!(shared.reload.load(Ordering::SeqCst));
+            let verify = call(Request::DecoysVerify).unwrap();
+            assert_eq!(verify.as_array().unwrap().len(), 2);
+            assert!(verify
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["status"] == "intact"));
+        }
+        // The temp folder may be inside a cloud-synced profile on a dev machine.
+        Err(e) => assert!(e.starts_with("skipped"), "{e}"),
+    }
+    assert!(call(Request::DecoysPlant {
+        dir: folder.path().to_path_buf(),
+        count: 0,
+    })
+    .is_err());
+}

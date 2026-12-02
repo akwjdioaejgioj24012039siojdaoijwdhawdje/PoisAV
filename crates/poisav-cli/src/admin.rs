@@ -1,0 +1,372 @@
+//! Commands that talk to the running PoisAV service over its pipe, and
+//! `poisav service ...` for installing and controlling it.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, UNIX_EPOCH};
+
+use clap::{Subcommand, ValueEnum};
+use poisav_service::api::{IncidentSummary, Request, Status};
+use poisav_service::pipeline::Choice;
+use serde_json::Value;
+
+/// `kill` or `resume`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ChoiceArg {
+    /// Kill the process tree, remove its autostarts, quarantine it.
+    Kill,
+    /// Let it continue.
+    Resume,
+}
+
+impl From<ChoiceArg> for Choice {
+    fn from(c: ChoiceArg) -> Self {
+        match c {
+            ChoiceArg::Kill => Choice::Kill,
+            ChoiceArg::Resume => Choice::Resume,
+        }
+    }
+}
+
+/// `on` or `off`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Switch {
+    /// Turn it on.
+    On,
+    /// Turn it off.
+    Off,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceCommand {
+    /// Register the PoisAV service (LocalSystem, automatic delayed start, restart
+    /// on failure) and lock down %ProgramData%\PoisAV. Needs an elevated prompt.
+    Install {
+        /// The service program [default: poisav-service.exe next to poisav.exe].
+        #[arg(long)]
+        exe: Option<PathBuf>,
+    },
+    /// Stop and remove the service. The data folder is kept. Needs elevation.
+    Uninstall,
+    /// Start the service. Needs elevation.
+    Start,
+    /// Stop the service. Needs elevation.
+    Stop,
+    /// Is the service installed and running? (No elevation needed.)
+    Query,
+}
+
+/// Sends one request; turns transport and service errors into messages.
+fn ask(pipe: &str, request: Request) -> Result<Value, String> {
+    poisav_service::pipe::call(pipe, &request)
+        .map_err(|e| e.to_string())?
+        .into_result()
+}
+
+fn when(ms: u64) -> String {
+    poisav_service::format_utc(UNIX_EPOCH + Duration::from_millis(ms))
+}
+
+fn print_json(v: &Value) -> Result<(), String> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(v).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+pub fn status(pipe: &str, json: bool) -> Result<ExitCode, String> {
+    let v = match ask(pipe, Request::Status) {
+        Ok(v) => v,
+        Err(e) => {
+            // Say what the SCM knows, which needs no elevation.
+            let state = match poisav_service::scm::query() {
+                Ok(None) => "not installed".to_string(),
+                Ok(Some(s)) => format!("{s:?}"),
+                Err(q) => q,
+            };
+            return Err(format!("{e}\nService: {state}"));
+        }
+    };
+    if json {
+        print_json(&v)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let s: Status = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    println!("PoisAV {} (service process {})", s.version, s.pid);
+    println!("  running since  {}", when(s.started_unix_ms));
+    println!(
+        "  mode           {}",
+        if s.watch_only {
+            "WATCH-ONLY (logs what it would do, acts on nothing)"
+        } else {
+            "protecting"
+        }
+    );
+    match (&s.sensor_running, &s.sensor_problem) {
+        (true, _) => println!("  sensor         running, {} decoys", s.decoys),
+        (false, Some(p)) => println!("  sensor         NOT running: {p}"),
+        (false, None) => println!("  sensor         NOT running"),
+    }
+    if s.lost_events > 0 {
+        println!("  ETW lost       {} events/buffers", s.lost_events);
+    }
+    println!("  accesses       {}", s.accesses);
+    println!("  incidents      {}", s.incidents);
+    if s.pending.is_empty() {
+        println!("  waiting        none");
+    } else {
+        let ids: Vec<String> = s.pending.iter().map(u64::to_string).collect();
+        println!(
+            "  waiting        {} (answer with `poisav decide <ID> kill|resume`)",
+            ids.join(", ")
+        );
+    }
+    println!("  data folder    {}", s.data_dir.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn incidents(pipe: &str, all: bool, json: bool) -> Result<ExitCode, String> {
+    let v = ask(pipe, Request::Incidents { all })?;
+    if json {
+        print_json(&v)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let list: Vec<IncidentSummary> = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    if list.is_empty() {
+        println!("No incidents{}.", if all { "" } else { " (try --all)" });
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!(
+        "{:>4}  {:<20} {:<16} {:>7}  {:>8}  {:<24} PROGRAM",
+        "ID", "STATE", "DECISION", "PID", "DECOYS", "FIRST SEEN"
+    );
+    for i in list {
+        println!(
+            "{:>4}  {:<20} {:<16} {:>7}  {:>8}  {:<24} {}",
+            i.id,
+            format!("{:?}", i.state),
+            format!("{:?}", i.level),
+            i.pid,
+            format!("{}/{}", i.distinct_decoys, i.accesses),
+            when(i.first_seen_unix_ms),
+            i.image
+                .as_deref()
+                .map_or("<unknown>".into(), |p| p.display().to_string())
+        );
+        if let Some(r) = &i.reason {
+            println!("      {r}");
+        }
+    }
+    println!("DECOYS is different decoys / accesses. Details: `poisav evidence <ID>`.");
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn evidence(pipe: &str, id: u64) -> Result<ExitCode, String> {
+    print_json(&ask(pipe, Request::Evidence { id })?)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn decide(pipe: &str, id: u64, choice: ChoiceArg) -> Result<ExitCode, String> {
+    let v = ask(
+        pipe,
+        Request::Decide {
+            id,
+            choice: choice.into(),
+        },
+    )?;
+    let state = v["state"].as_str().unwrap_or("?");
+    println!("Incident {id}: {state}");
+    if let Some(last) = v["reports"].as_array().and_then(|r| r.last()) {
+        for line in last["log"].as_array().into_iter().flatten() {
+            println!("  {}", line.as_str().unwrap_or_default());
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn watch_only(pipe: &str, switch: Switch) -> Result<ExitCode, String> {
+    let on = switch == Switch::On;
+    ask(pipe, Request::SetWatchOnly { on })?;
+    println!(
+        "Watch-only mode is {} until the service restarts (set watch_only in config.toml to keep it).",
+        if on { "ON" } else { "OFF" }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn quarantine_list(pipe: &str) -> Result<ExitCode, String> {
+    let v = ask(pipe, Request::QuarantineList)?;
+    let items = v.as_array().cloned().unwrap_or_default();
+    println!("{} item(s) in the service's vault", items.len());
+    for i in items {
+        println!("{}", i["id"].as_str().unwrap_or("?"));
+        println!("  from      {}", i["original_path"].as_str().unwrap_or("?"));
+        println!("  sha256    {}", i["sha256"].as_str().unwrap_or("?"));
+        println!("  reason    {}", i["reason"].as_str().unwrap_or("?"));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn quarantine_restore(
+    pipe: &str,
+    id: String,
+    to: Option<PathBuf>,
+    force: bool,
+) -> Result<ExitCode, String> {
+    let v = ask(pipe, Request::QuarantineRestore { id, to, force })?;
+    println!(
+        "Restored {} to {} (SHA-256 verified)",
+        v["id"].as_str().unwrap_or("?"),
+        v["restored_to"].as_str().unwrap_or("?")
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn decoys_plant(pipe: &str, dir: PathBuf, count: usize) -> Result<ExitCode, String> {
+    let v = ask(pipe, Request::DecoysPlant { dir, count })?;
+    let planted = v["planted"].as_array().cloned().unwrap_or_default();
+    println!(
+        "The service planted {} decoys and is watching them:",
+        planted.len()
+    );
+    for p in planted {
+        println!("  {}", p.as_str().unwrap_or("?"));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn decoys_verify(pipe: &str) -> Result<ExitCode, String> {
+    let v = ask(pipe, Request::DecoysVerify)?;
+    let mut problems = 0;
+    for e in v.as_array().into_iter().flatten() {
+        let status = e["status"].as_str().unwrap_or("?");
+        if status != "intact" {
+            problems += 1;
+        }
+        println!("  {status:<10} {}", e["path"].as_str().unwrap_or("?"));
+    }
+    Ok(if problems == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+fn require_elevation() -> Result<(), String> {
+    if poisav_sensor_etw::is_elevated() {
+        Ok(())
+    } else {
+        Err(poisav_service::scm::NOT_ELEVATED.into())
+    }
+}
+
+fn default_service_exe() -> Result<PathBuf, String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(me.with_file_name("poisav-service.exe"))
+}
+
+const DEFAULT_CONFIG: &str = r#"# PoisAV service settings. Every key is optional; these are the defaults.
+# Restart the service after changing this file.
+
+# Log what would be done, but never suspend, kill or remove anything.
+watch_only = false
+# Also act on plain opens of a decoy (no read or write). Noisy.
+report_opens = false
+# How long a "suspend and ask" waits for `poisav decide`, in seconds.
+ask_timeout_secs = 120
+# What happens when nobody answers: "stay_suspended" or "resume".
+on_timeout = "stay_suspended"
+# Accesses from the same process within this many seconds are one incident.
+dedup_window_secs = 600
+# Most incidents kept in memory.
+max_incidents = 1000
+# Paths are relative to this folder unless absolute.
+# registry = "decoys.json"
+# vault_dir = "Quarantine"
+# evidence_dir = "Evidence"
+# undo_dir = "Undo"
+# log_dir = "Logs"
+# allowlist = "allowlist.toml"
+"#;
+
+pub fn service(command: ServiceCommand) -> Result<ExitCode, String> {
+    use poisav_service::scm;
+    match command {
+        ServiceCommand::Install { exe } => {
+            require_elevation()?;
+            let exe = match exe {
+                Some(e) => e,
+                None => default_service_exe()?,
+            };
+            let exe = std::fs::canonicalize(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+            install_data_dir(&poisav_service::config::Config::default_data_dir())?;
+            scm::install(&exe)?;
+            println!("Installed the PoisAV service ({}).", exe.display());
+            println!(
+                "It runs as LocalSystem, starts automatically (delayed) and restarts if it fails."
+            );
+            println!("Start it now with `poisav service start`.");
+        }
+        ServiceCommand::Uninstall => {
+            require_elevation()?;
+            scm::uninstall()?;
+            println!(
+                "Removed the PoisAV service. Its data folder ({}) was kept.",
+                poisav_service::config::Config::default_data_dir().display()
+            );
+        }
+        ServiceCommand::Start => {
+            require_elevation()?;
+            scm::start()?;
+            println!("The PoisAV service is running.");
+        }
+        ServiceCommand::Stop => {
+            require_elevation()?;
+            scm::stop()?;
+            println!("The PoisAV service has stopped.");
+        }
+        ServiceCommand::Query => match scm::query()? {
+            None => println!("The PoisAV service is not installed."),
+            Some(state) => println!("The PoisAV service is {state:?}."),
+        },
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Creates the data folder, locks it to SYSTEM and Administrators, and writes a
+/// commented config file if there is none.
+fn install_data_dir(dir: &Path) -> Result<(), String> {
+    poisav_service::acl::harden_dir(dir)
+        .map_err(|e| format!("locking down {}: {e}", dir.display()))?;
+    poisav_service::acl::take_ownership(dir)
+        .map_err(|e| format!("making Administrators the owner of {}: {e}", dir.display()))?;
+    let config = dir.join("config.toml");
+    if !config.exists() {
+        std::fs::write(&config, DEFAULT_CONFIG)
+            .map_err(|e| format!("writing {}: {e}", config.display()))?;
+    }
+    println!("Locked {} to SYSTEM and Administrators.", dir.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sample_config_is_the_defaults() {
+        let base = Path::new(r"C:\ProgramData\PoisAV");
+        let parsed = poisav_service::config::Config::parse(DEFAULT_CONFIG, base).unwrap();
+        assert_eq!(parsed, poisav_service::config::Config::defaults(base));
+    }
+
+    #[test]
+    fn install_refuses_without_elevation() {
+        if poisav_sensor_etw::is_elevated() {
+            return;
+        }
+        let err = service(ServiceCommand::Install { exe: None }).unwrap_err();
+        assert!(err.contains("administrator"), "{err}");
+    }
+}

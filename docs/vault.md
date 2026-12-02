@@ -36,7 +36,7 @@ DPAPI is Windows' built-in way to protect secrets at rest. It encrypts the data 
 | Machine (`CRYPTPROTECT_LOCAL_MACHINE`) | any process on this machine; no other machine | the PoisAV service, and the CLI by default |
 | User | only this Windows user, on this machine | tests (`--user-key` on the CLI) |
 
-What this buys: copying the vault folder to another computer (a backup, a stolen disk image, a careless share) gives encrypted blobs and a key nobody can unwrap. What it doesn't: with machine scope, any program running on *this* machine could ask DPAPI to unwrap the key. The vault folder's permissions have to keep ordinary users out. Setting those permissions is the service installer's job (step 7). Until then, a vault created by the CLI inherits ordinary `%ProgramData%` permissions.
+What this buys: copying the vault folder to another computer (a backup, a stolen disk image, a careless share) gives encrypted blobs and a key nobody can unwrap. What it doesn't: with machine scope, any program running on *this* machine could ask DPAPI to unwrap the key. The vault folder's permissions have to keep ordinary users out. `poisav service install` and the service lock `%ProgramData%\PoisAV` to SYSTEM and Administrators (see [service.md](service.md#data-folder-programdatapoisav)). A vault created elsewhere by the CLI, before the service is installed, has ordinary permissions.
 
 A damaged `vault.key`, or one from another machine or user, fails with "DPAPI could not unwrap the vault key". There's no recovery: items in that vault can no longer be restored.
 
@@ -147,7 +147,7 @@ Windows integration tests (3, no admin):
 
 ## Limits
 
-- **Folder permissions.** With a machine-scope key, the vault folder's ACL is what keeps other local users and programs from unwrapping the key and decrypting items. The service installer will lock it down to SYSTEM and Administrators. Original file permissions (ACLs) aren't recorded yet; a restored file gets the default permissions of its folder.
+- **Folder permissions.** With a machine-scope key, the vault folder's ACL is what keeps other local users and programs from unwrapping the key and decrypting items. The service locks `%ProgramData%\PoisAV` down to SYSTEM and Administrators ([service.md](service.md)); a vault elsewhere isn't protected that way. Original file permissions (ACLs) aren't recorded yet; a restored file gets the default permissions of its folder.
 - **Running programs.** A running program's file can't be deleted. The response engine kills first so this rarely matters, but a file in use by something else stays where it is until a restart (with admin) or for good (without admin). The record says which.
 - **Restoring over a pending delete.** If an item's original is scheduled for deletion at restart and it is restored to the same path with `--force`, Windows will still delete it at the next restart.
 - **Whole file in memory.** Files are read and encrypted in memory, which is fine for programs but not for multi-gigabyte files.

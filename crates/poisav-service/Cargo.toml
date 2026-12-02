@@ -5,4 +5,36 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "poisav-service"
+path = "src/main.rs"
+
 [dependencies]
+ctrlc = "3"
+poisav-decoys = { path = "../poisav-decoys" }
+poisav-response = { path = "../poisav-response" }
+poisav-sensor-etw = { path = "../poisav-sensor-etw" }
+poisav-trust = { path = "../poisav-trust" }
+poisav-vault = { path = "../poisav-vault" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"

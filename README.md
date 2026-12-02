@@ -12,7 +12,8 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 - [x] Trust engine: signer, install location, allowlist and decision table (`poisav trust check`, see [docs/trust.md](docs/trust.md))
 - [x] Response engine: suspend the process tree, evidence, kill, autostart cleanup (`poisav respond`, see [docs/response.md](docs/response.md))
 - [x] Quarantine vault: AES-256-GCM encrypted, DPAPI-protected key, restore and delete (`poisav quarantine`, see [docs/vault.md](docs/vault.md))
-- [ ] Windows service, reports, installer
+- [x] Windows service and admin CLI: runs the whole chain as LocalSystem, one incident per process, admin-only pipe API (`poisav service`, `status`, `incidents`, `decide`; see [docs/service.md](docs/service.md))
+- [ ] Reports, notifications, installer
 
 ## What it will do
 
@@ -50,11 +51,10 @@ cargo run -p poisav-cli -- decoys remove
 - `crates/poisav-trust`: trust checks based on code signer and install path
 - `crates/poisav-response`: suspends, collects evidence, kills and quarantines
 - `crates/poisav-vault`: encrypted quarantine
-- `crates/poisav-service`: the Windows service
+- `crates/poisav-service`: the Windows service: pipeline, incident dedup, admin pipe API
 - `crates/poisav-cli`: the `poisav` admin command-line tool
 - `crates/poisav-simulator`: harmless fake ransomware, for tests only
 - `docs/adr`: architecture decision records
-- `docs/explained`: plain-language explanations of how each part works
 - `.github/workflows`: continuous integration
 
 ## License
