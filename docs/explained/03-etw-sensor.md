@@ -35,10 +35,10 @@ It also gave the **keywords**: switches that turn groups of events on. This matt
 
 ## 4. One decoy read, step by step
 
-Say a ransomware process opens `C:\Users\Pois\Documents\!passwords.txt` and reads it.
+Say a ransomware process opens `C:\Users\Sam\Documents\!passwords.txt` and reads it.
 
-1. **The kernel opens the file.** Windows creates a *file object*, its internal record of "this process has this file open", and the Kernel-File provider logs a **Create** event. The event contains the file object's address in memory and the file's name, written the way the kernel sees it: `\Device\HarddiskVolume3\Users\Pois\Documents\!passwords.txt`.
-2. **The sensor translates the name.** The kernel doesn't use drive letters; `C:` is a convenience for people. The sensor asks Windows (`QueryDosDevice`) which device each letter stands for, and rewrites the path to `c:\users\pois\documents\!passwords.txt`. Windows file names ignore case, so it's lower-cased as well.
+1. **The kernel opens the file.** Windows creates a *file object*, its internal record of "this process has this file open", and the Kernel-File provider logs a **Create** event. The event contains the file object's address in memory and the file's name, written the way the kernel sees it: `\Device\HarddiskVolume3\Users\Sam\Documents\!passwords.txt`.
+2. **The sensor translates the name.** The kernel doesn't use drive letters; `C:` is a convenience for people. The sensor asks Windows (`QueryDosDevice`) which device each letter stands for, and rewrites the path to `c:\users\sam\documents\!passwords.txt`. Windows file names ignore case, so it's lower-cased as well.
 3. **The sensor checks the decoy list.** Every decoy path from the registry is kept in a hash table, a structure that answers "is this one of ours?" in a single step, however many decoys there are. This one is, so the sensor notes: *file object 0xFFFF…A0 is the passwords decoy.*
 4. **The process reads.** The kernel logs a **Read** event with the same file object address, but no name.
 5. **The sensor connects the two.** It looks up the address, finds the passwords decoy and emits a `DecoyAccess`: process id, thread id, decoy path, kind = Read, and the time.
@@ -65,7 +65,7 @@ The design handles both:
 
 A sensor that cries wolf gets switched off. Several choices keep the output meaningful.
 
-- **Opens alone aren't reported.** Windows Explorer, the search indexer, thumbnail makers, backup tools and antivirus all open files without reading their contents. Unfortunately the Create event doesn't say *why* a file was opened. It has no "access requested" field, as the manifest showed. So the sensor waits to see what the program does next. Reads, writes, renames and deletes are reported; a bare open isn't, unless you ask with `--opens`. Decoys are also marked so the search indexer skips them (see the decoy design).
+- **Opens alone aren't reported.** Windows Explorer, the search indexer, thumbnail makers, backup tools and antivirus all open files without reading their contents. Unfortunately the Create event doesn't say *why* a file was opened. It has no "access requested" field, as the manifest showed. So the sensor waits to see what the program does next. Reads, writes, renames and deletes are reported; a bare open isn't, unless you ask with `--opens`. Decoys are also marked so the search indexer skips them (see [the decoy design](../decoys.md)).
 - **Some opens are reported because they're destructive.** If a file is opened in "overwrite" mode, its contents are wiped at that moment, so that open is reported as a Write. If it's opened with "delete when closed", it's reported as a Delete.
 - **One report per kind per open.** A program might read a file in a hundred small pieces. That's one Read, not a hundred messages.
 - **PoisAV ignores itself.** When PoisAV checks its own decoys, that isn't an attack.
@@ -79,9 +79,9 @@ A sensor that cries wolf gets switched off. Several choices keep the output mean
 
 **Why a named session?** ETW sessions keep running even if the program that started them crashes. With a fixed name, `PoisAV-FileSensor`, PoisAV can find and stop a leftover session on start, instead of leaking sessions. Windows only allows a limited number.
 
-**Why administrator rights?** Watching the kernel's file activity reveals what every user on the machine is doing, so Windows restricts it to administrators. The final PoisAV service will run as a system service and have these rights. For now, `poisav watch` must be run from an elevated terminal and says so clearly if it isn't.
+**Why administrator rights?** Watching the kernel's file activity reveals what every user on the machine is doing, so Windows restricts it to administrators. The PoisAV service runs as LocalSystem and has these rights. `poisav watch`, the developer command, must be run from an elevated terminal and says so clearly if it isn't.
 
-**Why a trait around the event source?** The logic that matters most (translating paths, matching decoys, the coat-check table, noise rules) doesn't need real ETW to be tested. The code takes "something that produces file events" as a plug-in. The real one is ETW; the tests use a scripted one that plays back a fixed list of events. Most of the sensor's tests therefore run anywhere, without admin rights, in milliseconds. Two extra tests use real ETW and must be run as administrator.
+**Why a trait around the event source?** The logic that matters most (translating paths, matching decoys, the coat-check table, noise rules) doesn't need real ETW to be tested. The code takes "something that produces file events" as a plug-in. The real one is ETW; the tests use a scripted one that plays back a fixed list of events. Most of the sensor's tests therefore run anywhere, without admin rights, in milliseconds. Three extra tests use real ETW and must be run as administrator.
 
 ## 8. Known limits
 
@@ -107,9 +107,9 @@ Pois ran the live tests three times as administrator on 2 December 2026, on an A
 | First read after starting | 0.52 s | 0.53 s | 0.007 s |
 | Single reads with pauses (worst of 10) | not tested | not tested | 0.10 s |
 
-**The good news.** In a burst of 2000 reads, **nothing was missed**, and the usual delay was a few thousandths of a second. Rereading the same small files 2000 times almost certainly came from Windows' file cache rather than the disk, and every read was still reported. So programs can't hide a read by relying on the cache.
+**The good news.** In a burst of 2000 reads, **nothing was missed**, and the usual delay ranged from under one to about twelve thousandths of a second. Rereading the same small files 2000 times almost certainly came from Windows' file cache rather than the disk, and every read was still reported. So programs can't hide a read by relying on the cache.
 
-**The odd part.** Twice, the first read took just over half a second. Once, the last few reads of a burst also arrived about half a second late. A random hiccup wouldn't hit the same half second twice, so something systematic was going on.
+**The odd part.** In runs 1 and 2, the first read took just over half a second. In run 2, the last few reads of the burst also arrived about half a second late. A random hiccup wouldn't hit the same half second twice, so something systematic was going on.
 
 **The cause.** ETW doesn't send events one by one. It collects them in small containers called buffers, and hands a buffer over when it's full, or when a timer goes off once a second. A single read on an otherwise quiet machine only fills a tiny part of a buffer, so it waits for the timer. The test started recording, waited 1.5 seconds and then read the decoy. The timer's next tick came at 2 seconds, so the read waited about half a second. It was the same wait both times because the test always did the same thing. At the end of the burst in run 2, the last few reads were stuck in a half-full buffer in exactly the same way.
 
@@ -117,7 +117,7 @@ Pois ran the live tests three times as administrator on 2 December 2026, on an A
 
 **The fix.** PoisAV now tells Windows "hand over whatever you have" ten times a second, instead of waiting for the once-a-second timer. It also uses smaller buffers that fill up, and get handed over, sooner. The same call reports how many events Windows had to drop, so PoisAV can warn if it ever falls behind. A new test reads a decoy ten times with pauses in between, the worst case, and reports each delay.
 
-**Did it work?** Yes. In run 3 the first read was seen after 7 thousandths of a second instead of half a second. A new test read a decoy ten times with pauses in between, the hardest case, and the typical delay was about 9 thousandths of a second. The slowest of the ten took 0.10 seconds, which is exactly what the fix predicts: a read that lands just after a hand-over waits for the next one, a tenth of a second later. Windows reported no dropped events. So on a quiet computer, a decoy read is now noticed within a tenth of a second at worst, five to ten times faster than before. Release-build numbers, and the small CPU cost of the extra hand-overs, are still to be measured.
+**Did it work?** Yes. In run 3 the first read was seen after 7 thousandths of a second instead of half a second. In the new test with pauses between reads, the typical delay was about 9 thousandths of a second. The slowest of the ten took 0.10 seconds, which is exactly what the fix predicts: a read that lands just after a hand-over waits for the next one, a tenth of a second later. Windows reported no dropped events. So on a quiet computer, a decoy read is now noticed within a tenth of a second at worst, instead of up to a second before. Release-build numbers, and the small CPU cost of the extra hand-overs, are still to be measured.
 
 ## 10. Glossary
 

@@ -189,6 +189,7 @@ The PoisAV service is not installed.
   - hardening a temp folder leaves only SY and BA on it and on files already inside, and a non-elevated user can no longer read them;
   - only an admin can hand a folder to Administrators.
 - **SCM (3):** registration is LocalSystem, auto start, own process; recovery restarts and never reboots; querying needs no elevation. **Install, start, stop and uninstall are not run by the tests.**
+- **Smaller unit tests (8):** the pipe and data-folder DACL strings parse and admit only SYSTEM and Administrators, the admin-only check rejects anything else, dates in the log, and `poisav-service` argument parsing.
 - **CLI:** parsing of every new command, the sample config equals the defaults, and install refuses without elevation.
 
 ## Needs an admin run to verify
@@ -204,7 +205,7 @@ These can't run in the non-elevated test suite and haven't been run on the devel
 
 ## Limits
 
-- **One process at a time per lock.** The pipeline runs under one mutex, so a long kill (hashing a large file for evidence) delays API answers for that long.
+- **One lock.** The pipeline runs under one mutex, so a long kill (hashing a large file for evidence) delays API answers for that long.
 - **Incidents live in memory.** After a restart, earlier incidents are only on disk (`Evidence\`). A process left frozen by a "suspend and ask" before a restart stays frozen and isn't listed. Resume it with `poisav respond --pid <PID> --decision resume`.
 - **Watch-only toggles don't persist.** `poisav watch-only` lasts until the service restarts; the config file decides after that.
 - **Planting decoys as SYSTEM.** Decoys planted through the service get the folder's inherited permissions, but their owner is SYSTEM or Administrators.

@@ -94,7 +94,7 @@ What the attacker can't easily do, without administrator rights, is put that cop
 PoisAV has four possible responses, from mildest to strongest:
 
 - **Ignore**: write it in the log and do nothing.
-- **Warn**: tell the user, but don't interfere.
+- **Warn**: freeze the program just long enough to record evidence, then let it carry on, and log a warning.
 - **Suspend and ask**: freeze the program instantly, then ask the user whether to let it continue or stop it. A frozen program can't do any more damage, but nothing is lost if it turns out to be innocent.
 - **Kill**: stop the program at once.
 
@@ -151,4 +151,4 @@ The copy of Notepad is the key row: a genuine Microsoft signature, in the wrong 
 - **Revocation uses saved data only.** A certificate cancelled very recently might not be known yet on a machine that hasn't updated its lists.
 - **Rules match the signer's name.** A certificate stolen from a real company, or wrongly issued in its name, would pass. Checking the exact certificate is a possible later improvement.
 - **A trusted program can be hijacked.** If malware injects itself into Explorer, Explorer is still ignored. That is why the allowlist is kept very short, and why the other trusted cases freeze rather than ignore.
-- **Parent information isn't wired up yet.** The sensor doesn't report which program started which. For now it can be tested by hand with `--parent`.
+- **The parent comes from the service.** The sensor doesn't report which program started which; the service looks it up when an event arrives, and ignores a parent that started after the child (its number was reused). By hand, `poisav trust check` takes it with `--parent`.
