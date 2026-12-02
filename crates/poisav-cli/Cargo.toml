@@ -14,4 +14,5 @@ clap = { version = "4", features = ["derive"] }
 poisav-decoys = { path = "../poisav-decoys" }
 poisav-trust = { path = "../poisav-trust" }
 poisav-response = { path = "../poisav-response" }
+poisav-vault = { path = "../poisav-vault" }
 serde_json = "1"

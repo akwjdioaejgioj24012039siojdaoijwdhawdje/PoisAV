@@ -5,10 +5,12 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 use poisav_response::{
-    Outcome, Responder, ResponseOptions, ResponseReport, StubQuarantine, WindowsAutostarts,
-    WindowsOps,
+    Outcome, Quarantine, Responder, ResponseOptions, ResponseReport, StubQuarantine,
+    WindowsAutostarts, WindowsOps,
 };
 use poisav_trust::Decision;
+
+use crate::quarantine::VaultArgs;
 
 #[derive(Debug, Args)]
 pub struct RespondArgs {
@@ -27,6 +29,8 @@ pub struct RespondArgs {
     /// Where to move removed Startup-folder files.
     #[arg(long)]
     pub undo_dir: Option<PathBuf>,
+    #[command(flatten)]
+    pub vault: VaultArgs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -48,10 +52,22 @@ pub fn run(args: RespondArgs) -> Result<ExitCode, String> {
             .unwrap_or_else(std::env::temp_dir)
             .join(r"PoisAV\undo")
     });
+    // Watch-only never quarantines, so it doesn't need the vault.
+    let quarantine: Box<dyn Quarantine> = if args.watch_only {
+        Box::new(StubQuarantine::default())
+    } else {
+        match args.vault.open() {
+            Ok(v) => Box::new(v),
+            Err(e) => {
+                eprintln!("warning: {e}; killed programs will not be quarantined");
+                Box::new(StubQuarantine::default())
+            }
+        }
+    };
     let responder = Responder::new(
         WindowsOps,
         WindowsAutostarts::new(undo_dir),
-        StubQuarantine::default(),
+        quarantine,
         poisav_trust::system_engine(None),
         ResponseOptions {
             watch_only: args.watch_only,
