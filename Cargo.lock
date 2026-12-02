@@ -316,7 +316,9 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "poisav-decoys",
+ "poisav-response",
  "poisav-trust",
+ "serde_json",
 ]
 
 [[package]]
