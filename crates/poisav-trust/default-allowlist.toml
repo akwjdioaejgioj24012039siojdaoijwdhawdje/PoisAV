@@ -1,0 +1,33 @@
+# PoisAV built-in allowlist.
+#
+# Programs listed here may open and read decoy files without an alarm. Every rule
+# needs BOTH:
+#   signers: who must have signed the program (leaf certificate subject name)
+#   path:    where it must be installed (a glob; %VARIABLES% are expanded)
+# A rule with only a program name is refused: anyone can call their malware
+# "explorer.exe". Patterns are case-insensitive, and `*` never crosses a folder.
+#
+# Signer names below were checked on Windows 11 with Get-AuthenticodeSignature.
+# Programs that ship inside Windows are catalog-signed by "Microsoft Windows";
+# the Defender platform updates in ProgramData are signed by
+# "Microsoft Windows Publisher".
+
+[[rule]]
+name = "Windows Explorer"
+signers = ["Microsoft Windows"]
+path = '%SystemRoot%\explorer.exe'
+
+[[rule]]
+name = "Windows Search"
+signers = ["Microsoft Windows"]
+path = '%SystemRoot%\System32\Search{Indexer,ProtocolHost,FilterHost}.exe'
+
+[[rule]]
+name = "Microsoft Defender (Program Files)"
+signers = ["Microsoft Windows", "Microsoft Windows Publisher"]
+path = '%ProgramFiles%\Windows Defender\{MsMpEng,MpDefenderCoreService,NisSrv}.exe'
+
+[[rule]]
+name = "Microsoft Defender (platform update)"
+signers = ["Microsoft Windows Publisher"]
+path = '%ProgramData%\Microsoft\Windows Defender\Platform\*\{MsMpEng,MpDefenderCoreService,NisSrv}.exe'
