@@ -11,7 +11,7 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 - [ ] File-access sensor (ETW)
 - [x] Trust engine: signer, install location, allowlist and decision table (`poisav trust check`, see [docs/trust.md](docs/trust.md))
 - [x] Response engine: suspend the process tree, evidence, kill, autostart cleanup (`poisav respond`, see [docs/response.md](docs/response.md))
-- [ ] Quarantine vault
+- [x] Quarantine vault: AES-256-GCM encrypted, DPAPI-protected key, restore and delete (`poisav quarantine`, see [docs/vault.md](docs/vault.md))
 - [ ] Windows service, reports, installer
 
 ## What it will do
