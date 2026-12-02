@@ -62,7 +62,7 @@ impl SddlDacl {
 }
 
 #[cfg(windows)]
-pub use win::{dacl_sddl, harden_dir, set_dacl};
+pub use win::{dacl_sddl, harden_dir, set_dacl, take_ownership};
 
 #[cfg(windows)]
 mod win {
@@ -76,9 +76,9 @@ mod win {
         SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows::Win32::Security::{
-        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        UNPROTECTED_DACL_SECURITY_INFORMATION,
+        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, ACL, DACL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        PSID, UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
 
     use crate::pipe::SecurityDescriptor;
@@ -122,6 +122,54 @@ mod win {
     pub fn harden_dir(path: &Path) -> io::Result<()> {
         std::fs::create_dir_all(path)?;
         set_dacl(path, super::DATA_DIR_SDDL)
+    }
+
+    /// Makes the Administrators group the owner of `path` and everything inside
+    /// it. An owner can always change permissions, so a folder that an ordinary
+    /// user created before PoisAV was installed must change owner too. Links and
+    /// junctions inside are not followed. Needs administrator rights.
+    pub fn take_ownership(path: &Path) -> io::Result<()> {
+        let sd = SecurityDescriptor::from_sddl("O:BA")?;
+        let mut owner = PSID::default();
+        let mut defaulted = BOOL::default();
+        unsafe { GetSecurityDescriptorOwner(sd.as_ptr(), &mut owner, &mut defaulted) }
+            .map_err(io::Error::from)?;
+        set_owner_tree(path, owner)
+    }
+
+    fn set_owner_tree(path: &Path, owner: PSID) -> io::Result<()> {
+        let err = unsafe {
+            SetNamedSecurityInfoW(
+                &HSTRING::from(path.as_os_str()),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                Some(owner),
+                None,
+                None,
+                None,
+            )
+        };
+        if err.is_err() {
+            return Err(io::Error::from_raw_os_error(err.0 as i32));
+        }
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.is_dir() && !is_reparse_point(&meta) {
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                let m = std::fs::symlink_metadata(entry.path())?;
+                if is_reparse_point(&m) {
+                    continue;
+                }
+                set_owner_tree(&entry.path(), owner)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_reparse_point(m: &std::fs::Metadata) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
 
     /// The DACL of `path`, as SDDL.

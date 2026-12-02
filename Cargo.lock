@@ -593,6 +593,7 @@ dependencies = [
  "poisav-decoys",
  "poisav-response",
  "poisav-sensor-etw",
+ "poisav-service",
  "poisav-trust",
  "poisav-vault",
  "serde_json",

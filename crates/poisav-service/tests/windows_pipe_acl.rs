@@ -196,3 +196,18 @@ fn hardening_a_folder_leaves_only_system_and_administrators() {
     set_dacl(&data, "D:PAI(A;OICI;FA;;;WD)").unwrap();
     assert!(std::fs::read(inside.join("vault.key")).is_ok());
 }
+
+#[test]
+fn only_an_admin_can_hand_the_folder_to_administrators() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("f"), b"x").unwrap();
+    let result = poisav_service::acl::take_ownership(dir.path());
+    if poisav_sensor_etw::is_elevated() {
+        result.unwrap();
+    } else {
+        // ERROR_INVALID_OWNER (1307) or access denied: a user can't give a file
+        // to the Administrators group.
+        let err = result.unwrap_err();
+        assert!(matches!(err.raw_os_error(), Some(1307 | 5)), "{err}");
+    }
+}
