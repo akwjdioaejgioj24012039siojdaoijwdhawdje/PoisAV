@@ -104,7 +104,7 @@ Pois ran the two live tests as administrator on 2 December 2026, on an Acer Nitr
 
 In everyday terms: once PoisAV is running, a program that opens and reads a decoy is spotted within a few hundredths of a second. That's well before a person could notice anything, and it gives the response step time to act while ransomware is still near the first files in a folder.
 
-The test also answered a question from section 8. Every one of the 2000 reads came from Windows' file cache rather than the disk, and every one was still reported. So programs can't hide a read by relying on the cache.
+The test also answered a question from section 8. Rereading the same small files 2000 times almost certainly came from Windows' file cache rather than the disk, and every read was still reported. So programs can't hide a read by relying on the cache.
 
 ## 10. Glossary
 
