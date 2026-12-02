@@ -41,13 +41,37 @@ pub enum Switch {
 pub enum ServiceCommand {
     /// Register the PoisAV service (LocalSystem, automatic delayed start, restart
     /// on failure) and lock down %ProgramData%\PoisAV. Needs an elevated prompt.
+    ///
+    /// Running it again updates an existing installation (the MSI runs it on
+    /// install, repair and upgrade).
     Install {
         /// The service program [default: poisav-service.exe next to poisav.exe].
         #[arg(long)]
         exe: Option<PathBuf>,
+        /// Length of the first-install watch-only trial, written to
+        /// config.toml. Empty: leave the config as it is.
+        #[arg(long, value_name = "DAYS")]
+        watch_only_days: Option<String>,
+        /// Folders the service keeps decoys in, separated by `;`, written to
+        /// config.toml. Empty: leave the config as it is.
+        #[arg(long, value_name = "FOLDERS")]
+        decoy_folders: Option<String>,
+        /// Start the service afterwards.
+        #[arg(long)]
+        start: bool,
     },
-    /// Stop and remove the service. The data folder is kept. Needs elevation.
-    Uninstall,
+    /// Stop and remove the service and its event source. Without --purge the
+    /// data folder is kept. Needs elevation.
+    Uninstall {
+        /// Also remove the decoys (only those still unchanged) and
+        /// %ProgramData%\PoisAV, except the quarantine vault.
+        #[arg(long)]
+        purge: bool,
+        /// With --purge: remove the quarantine vault too. Quarantined files
+        /// can't be restored afterwards.
+        #[arg(long, requires = "purge")]
+        remove_vault: bool,
+    },
     /// Start the service. Needs elevation.
     Start,
     /// Stop the service. Needs elevation.
@@ -290,7 +314,7 @@ fn default_service_exe() -> Result<PathBuf, String> {
     Ok(me.with_file_name("poisav-service.exe"))
 }
 
-const DEFAULT_CONFIG: &str = r#"# PoisAV service settings. Every key is optional; these are the defaults.
+pub(crate) const DEFAULT_CONFIG: &str = r#"# PoisAV service settings. Every key is optional; these are the defaults.
 # Restart the service after changing this file.
 
 # Watch-only: log what would be done, but never suspend, kill or remove
@@ -329,15 +353,24 @@ max_incidents = 1000
 pub fn service(command: ServiceCommand) -> Result<ExitCode, String> {
     use poisav_service::scm;
     match command {
-        ServiceCommand::Install { exe } => {
+        ServiceCommand::Install {
+            exe,
+            watch_only_days,
+            decoy_folders,
+            start,
+        } => {
             require_elevation()?;
+            let settings = crate::setup::InstallSettings::parse(
+                watch_only_days.as_deref(),
+                decoy_folders.as_deref(),
+            )?;
             let exe = match exe {
                 Some(e) => e,
                 None => default_service_exe()?,
             };
             let exe = std::fs::canonicalize(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
             let data_dir = poisav_service::config::Config::default_data_dir();
-            install_data_dir(&data_dir)?;
+            install_data_dir(&data_dir, &settings)?;
             // The watch-only trial counts from the first installation; a
             // reinstall keeps the original date.
             let state = poisav_service::policy::InstallState::load_or_create(
@@ -347,7 +380,12 @@ pub fn service(command: ServiceCommand) -> Result<ExitCode, String> {
             .map_err(|e| format!("writing state.json: {e}"))?;
             poisav_service::events::register_source(poisav_service::SERVICE_NAME)
                 .map_err(|e| format!("registering the PoisAV event source: {e}"))?;
-            scm::install(&exe)?;
+            let existed = scm::query()?.is_some();
+            if existed {
+                scm::update(&exe)?;
+            } else {
+                scm::install(&exe)?;
+            }
             println!(
                 "Registered the event source \"PoisAV\" in the Application log (event ids in docs/logging.md)."
             );
@@ -363,21 +401,41 @@ pub fn service(command: ServiceCommand) -> Result<ExitCode, String> {
                 if wo.on { "ON" } else { "off" },
                 wo.reason
             );
-            println!("Installed the PoisAV service ({}).", exe.display());
+            println!(
+                "{} the PoisAV service ({}).",
+                if existed { "Updated" } else { "Installed" },
+                exe.display()
+            );
             println!(
                 "It runs as LocalSystem, starts automatically (delayed) and restarts if it fails."
             );
-            println!("Start it now with `poisav service start`.");
+            if start {
+                scm::ensure_running()?;
+                println!("The PoisAV service is running.");
+            } else {
+                println!("Start it now with `poisav service start`.");
+            }
         }
-        ServiceCommand::Uninstall => {
+        ServiceCommand::Uninstall {
+            purge,
+            remove_vault,
+        } => {
             require_elevation()?;
-            scm::uninstall()?;
+            if scm::query()?.is_some() {
+                scm::uninstall()?;
+                println!("Removed the PoisAV service.");
+            } else {
+                println!("The PoisAV service isn't installed.");
+            }
             poisav_service::events::unregister_source(poisav_service::SERVICE_NAME)
                 .map_err(|e| format!("removing the PoisAV event source: {e}"))?;
-            println!(
-                "Removed the PoisAV service. Its data folder ({}) was kept.",
-                poisav_service::config::Config::default_data_dir().display()
-            );
+            println!("Removed the PoisAV event source.");
+            let data_dir = poisav_service::config::Config::default_data_dir();
+            if purge {
+                purge_data(&data_dir, remove_vault);
+            } else {
+                println!("Its data folder ({}) was kept.", data_dir.display());
+            }
         }
         ServiceCommand::Start => {
             require_elevation()?;
@@ -397,9 +455,44 @@ pub fn service(command: ServiceCommand) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Creates the data folder, locks it to SYSTEM and Administrators, and writes a
-/// commented config file if there is none.
-fn install_data_dir(dir: &Path) -> Result<(), String> {
+/// `uninstall --purge`. Problems are reported but don't fail the command,
+/// so an MSI uninstall always completes.
+fn purge_data(data_dir: &Path, remove_vault: bool) {
+    let config_path = data_dir.join("config.toml");
+    let config = poisav_service::host::effective_config(&config_path)
+        .map(|(c, _)| c)
+        .unwrap_or_else(|e| {
+            println!("warning: {e}; using the default paths");
+            poisav_service::config::Config::defaults(data_dir)
+        });
+    let r = crate::setup::purge(data_dir, &config.registry, &config.vault_dir, remove_vault);
+    println!(
+        "Removed {} decoys; left {} that had changed (they may hold someone's data now).",
+        r.decoys_removed.len(),
+        r.decoys_kept.len()
+    );
+    for d in &r.decoys_kept {
+        println!("  kept {}", d.display());
+    }
+    println!(
+        "Removed {} items from {}.",
+        r.removed.len(),
+        data_dir.display()
+    );
+    for k in &r.kept {
+        println!(
+            "Kept the quarantine vault {} (remove it with --remove-vault, or REMOVEVAULT=1 in the MSI).",
+            k.display()
+        );
+    }
+    for p in &r.problems {
+        println!("warning: {p}");
+    }
+}
+
+/// Creates the data folder, locks it to SYSTEM and Administrators, writes a
+/// commented config file if there is none, and applies installer settings.
+fn install_data_dir(dir: &Path, settings: &crate::setup::InstallSettings) -> Result<(), String> {
     poisav_service::acl::harden_dir(dir)
         .map_err(|e| format!("locking down {}: {e}", dir.display()))?;
     poisav_service::acl::take_ownership(dir)
@@ -408,6 +501,17 @@ fn install_data_dir(dir: &Path) -> Result<(), String> {
     if !config.exists() {
         std::fs::write(&config, DEFAULT_CONFIG)
             .map_err(|e| format!("writing {}: {e}", config.display()))?;
+    }
+    if !settings.is_empty() {
+        let text = std::fs::read_to_string(&config)
+            .map_err(|e| format!("reading {}: {e}", config.display()))?;
+        let new = crate::setup::set_config_keys(&text, &settings.pairs());
+        poisav_service::config::Config::parse(&new, dir)
+            .map_err(|e| format!("the installer settings don't make a valid config: {e}"))?;
+        std::fs::write(&config, new).map_err(|e| format!("writing {}: {e}", config.display()))?;
+        for (key, value) in settings.pairs() {
+            println!("Set {key} = {value} in {}.", config.display());
+        }
     }
     println!("Locked {} to SYSTEM and Administrators.", dir.display());
     Ok(())
@@ -431,7 +535,13 @@ mod tests {
         if poisav_sensor_etw::is_elevated() {
             return;
         }
-        let err = service(ServiceCommand::Install { exe: None }).unwrap_err();
+        let err = service(ServiceCommand::Install {
+            exe: None,
+            watch_only_days: None,
+            decoy_folders: None,
+            start: false,
+        })
+        .unwrap_err();
         assert!(err.contains("administrator"), "{err}");
     }
 }

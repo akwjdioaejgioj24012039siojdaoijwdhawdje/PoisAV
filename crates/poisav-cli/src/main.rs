@@ -14,6 +14,7 @@ use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
 mod admin;
 mod quarantine;
 mod respond;
+mod setup;
 mod trust;
 mod watch;
 
@@ -390,7 +391,11 @@ mod tests {
         assert!(matches!(
             cli.command,
             Command::Service {
-                command: admin::ServiceCommand::Install { exe: None }
+                command: admin::ServiceCommand::Install {
+                    exe: None,
+                    start: false,
+                    ..
+                }
             }
         ));
         let cli = Cli::try_parse_from(["poisav", "quarantine", "list", "--service"]).unwrap();

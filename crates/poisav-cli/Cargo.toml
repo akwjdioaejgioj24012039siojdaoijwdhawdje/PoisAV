@@ -19,3 +19,7 @@ poisav-sensor-etw = { path = "../poisav-sensor-etw" }
 poisav-service = { path = "../poisav-service" }
 poisav-vault = { path = "../poisav-vault" }
 serde_json = "1"
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
