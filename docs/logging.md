@@ -32,7 +32,7 @@ Killed invoice.exe (process 4812) and its child processes.
 
 incident: 7
 pid: 4812
-image: C:\Users\PC\user\Downloads\invoice.exe
+image: C:\Users\user\Downloads\invoice.exe
 killed: [4812, 4820]
 sha256: 3f5a…
 reasons: unsigned; runs from the user's Downloads folder; wrote 3 decoys
@@ -56,7 +56,7 @@ Every incident event (2000–2107, 4000) has `incident`, `pid` and `image`.
 | 2000 | Information | `decoy_access` | A process touched a decoy and opened or escalated an incident. Not logged for every access: repeats inside an incident are counted, not logged. | `decoy`, `access`, `decision`, `reasons` |
 | 2100 | Warning | `incident_opened` | The trust engine decided to act (any decision except ignore). | `decoy`, `decision`, `escalated`, `accesses`, `reasons` |
 | 2101 | Information | `process_suspended` | The process tree was frozen. | `processes` |
-| 2102 | Warning | `needs_decision` | Frozen and waiting for an administrator (`poisav decide <id> kill|resume`). | `timeout_secs`, `on_timeout` (`StaySuspended` or `Resume`), `reasons` |
+| 2102 | Warning | `needs_decision` | Frozen and waiting for an administrator (`poisav decide <id> kill\|resume`). | `timeout_secs`, `on_timeout` (`StaySuspended` or `Resume`), `reasons` |
 | 2103 | Error | `process_killed` | The process tree was killed. | `killed`, `sha256`, `reasons` |
 | 2104 | Information | `autostart_removed` | One autostart entry of the killed program was removed (one event each). | `location`, `command` |
 | 2105 | Information | `file_quarantined` | The program's file was quarantined (or quarantining failed: `ok` is false). | `ok`, `result` |
