@@ -61,7 +61,10 @@ An incident's state is one of:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `watch_only` | `false` | log, never act |
+| `watch_only` | not set | `true`/`false` forces it; not set means the first-install trial ([policy.md](policy.md)) |
+| `watch_only_days` | `7` | length of the first-install watch-only trial; 0 for none |
+| `decoy_folders` | none | folders the service keeps five decoys in |
+| `autostart_cleanup` | `true` | remove the killed program's autostart entries |
 | `report_opens` | `false` | also act on plain opens (noisy) |
 | `ask_timeout_secs` | `120` | how long a "suspend and ask" waits |
 | `on_timeout` | `"stay_suspended"` | or `"resume"` |
@@ -71,11 +74,15 @@ An incident's state is one of:
 | `vault_dir` | `Quarantine` | quarantine vault |
 | `evidence_dir` | `Evidence` | incident JSON |
 | `undo_dir` | `Undo` | removed Startup-folder files |
-| `log_dir` | `Logs` | `service.log` |
+| `log_dir` | `Logs` | JSON-lines logs ([logging.md](logging.md)) |
+| `log_retention_days` | `30` | delete logs older than this |
+| `log_max_file_mb` | `10` | start a new log part after this size |
+| `log_max_total_mb` | `200` | cap on the whole log folder |
 | `allowlist` | built-in rules | allowlist file replacing them |
+| `extra_allowlist` | none | allowlist file added after them |
 | `pipe_name` | `\\.\pipe\PoisAV` | admin pipe |
 
-`poisav service install` writes a commented `config.toml` with these defaults if there is none.
+`poisav service install` writes a commented `config.toml` with these defaults if there is none. Machine policy (`HKLM\SOFTWARE\Policies\PoisAV`) overrides some of them; see [policy.md](policy.md).
 
 ## The service
 
@@ -86,7 +93,7 @@ An incident's state is one of:
 - **Start-up:** load the config; lock down and take ownership of the data folder; open the vault (on failure, log and quarantine nothing); build the pipeline; start the pipe API; load the decoy registry and start the ETW sensor.
 - **Loop:** wait up to 0.5 s for events, take up to 1024 at once, handle them, apply timeouts, write changed incidents, record ETW losses. If the sensor can't start (no decoys yet, ETW failure), the API still runs and the sensor is retried every 30 s. After `decoys plant --service` it restarts immediately with the new decoys.
 - **Stop / shutdown:** both set a flag. The loop exits, the ETW session is stopped (so no orphaned kernel trace session is left), and the pipe server stops.
-- **Log:** `%ProgramData%\PoisAV\Logs\service.log`, one line per event: start, stop, sensor state, each *new* or *escalated* incident (not every access), timeouts and warnings.
+- **Log:** the Windows Application log (source `PoisAV`) and JSON-lines files in `%ProgramData%\PoisAV\Logs`, with fixed event IDs: start, stop, sensor state, each *new* or *escalated* incident (not every access), every response step, timeouts and problems. See [logging.md](logging.md).
 
 `poisav-service --console [--config PATH]` runs exactly the same `run()` in the foreground, logging to the console too, until Ctrl+C. It still needs an elevated prompt (ETW).
 
@@ -206,7 +213,7 @@ These can't run in the non-elevated test suite and haven't been run on the devel
 
 - **One process at a time per lock.** The pipeline runs under one mutex, so a long kill (hashing a large file for evidence) delays API answers for that long.
 - **Incidents live in memory.** After a restart, earlier incidents are only on disk (`Evidence\`). A process left frozen by a "suspend and ask" before a restart stays frozen and isn't listed. Resume it with `poisav respond --pid <PID> --decision resume`.
-- **Watch-only toggles don't persist.** `poisav watch-only` lasts until the service restarts; the config file decides after that.
+- **Watch-only toggles don't persist.** `poisav watch-only` lasts until the service restarts; policy, the config file or the trial decide after that.
 - **Planting decoys as SYSTEM.** Decoys planted through the service get the folder's inherited permissions, but their owner is SYSTEM or Administrators.
 - **Squatting before start.** If a program grabs `\\.\pipe\PoisAV` before the service starts, the service refuses to share it and the API is unavailable (logged). Only SYSTEM and Administrators can then create instances of the real pipe.
 - **No notifications yet.** Nothing pops up for the logged-in user; incidents are seen through `poisav` and the log. A tray notifier is future work.

@@ -13,6 +13,7 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 - [x] Response engine: suspend the process tree, evidence, kill, autostart cleanup (`poisav respond`, see [docs/response.md](docs/response.md))
 - [x] Quarantine vault: AES-256-GCM encrypted, DPAPI-protected key, restore and delete (`poisav quarantine`, see [docs/vault.md](docs/vault.md))
 - [x] Windows service and admin CLI: runs the whole chain as LocalSystem, one incident per process, admin-only pipe API (`poisav service`, `status`, `incidents`, `decide`; see [docs/service.md](docs/service.md))
+- [x] Logging and policy: Event Log source with fixed event IDs, rotated JSON logs, Group Policy (ADMX) settings and a 7-day watch-only trial after install (see [docs/logging.md](docs/logging.md), [docs/policy.md](docs/policy.md))
 - [ ] Reports, notifications, installer
 
 ## What it will do
