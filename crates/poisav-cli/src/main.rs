@@ -1,7 +1,7 @@
 //! `poisav`: the administrator command-line tool for PoisAV.
 //!
-//! For now it has developer commands for the decoy manager, the trust engine and
-//! the response engine.
+//! For now it has developer commands for the decoy manager, the file sensor,
+//! the trust engine and the response engine.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,6 +11,7 @@ use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
 
 mod respond;
 mod trust;
+mod watch;
 
 /// PoisAV administrator tool (pre-alpha).
 #[derive(Debug, Parser)]
@@ -38,6 +39,16 @@ enum Command {
     /// Suspend, warn about or kill a process by hand (for testing the response
     /// engine). Refuses critical Windows processes.
     Respond(respond::RespondArgs),
+    /// Watch decoys live and print every access. Needs administrator rights.
+    Watch {
+        /// The decoy registry file.
+        #[arg(long, default_value = "poisav-decoys.json")]
+        registry: PathBuf,
+        /// Also print plain opens (no read or write). Noisy: Explorer, search and
+        /// antivirus open files without reading them.
+        #[arg(long)]
+        opens: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -69,6 +80,9 @@ fn main() -> ExitCode {
         }
         Command::Trust { command } => trust::run(command),
         Command::Respond(args) => respond::run(args),
+        Command::Watch { registry, opens } => {
+            watch::run(&registry, opens).map_err(|e| e.to_string())
+        }
     };
     match result {
         Ok(code) => code,
@@ -223,5 +237,16 @@ mod tests {
         assert_eq!(args.pid, 42);
         assert_eq!(args.decision, respond::DecisionArg::Kill);
         assert!(args.watch_only);
+    }
+
+    #[test]
+    fn parses_watch() {
+        let cli =
+            Cli::try_parse_from(["poisav", "watch", "--registry", "r.json", "--opens"]).unwrap();
+        let Command::Watch { registry, opens } = cli.command else {
+            panic!("expected watch command");
+        };
+        assert_eq!(registry, PathBuf::from("r.json"));
+        assert!(opens);
     }
 }
