@@ -36,7 +36,7 @@ PoisAV generates its vault key once, at random, and stores it protected by DPAPI
 - the vault and its key can't be used on another computer. A stolen backup or disk image is useless;
 - PoisAV never has to ask the user for a password, or hide one in its own files.
 
-There's an honest limit here. When PoisAV runs as a background service, it uses DPAPI's "this computer" setting, so that the key works whoever is logged in. That means any program on the same computer could ask DPAPI to unlock it, so the vault folder itself must be locked down so that only the system and administrators can read it. Setting those folder permissions is part of the service installer, the next step of the project.
+There's an honest limit here. When PoisAV runs as a background service, it uses DPAPI's "this computer" setting, so that the key works whoever is logged in. That means any program on the same computer could ask DPAPI to unlock it, so the vault folder itself must be locked down so that only the system and administrators can read it. Installing the PoisAV service sets those folder permissions, as explained in [07-service.md](07-service.md).
 
 ## 4. Why verify before deleting
 
@@ -93,7 +93,7 @@ Automated tests check every time the code changes that:
 
 ## 8. Limits
 
-- **The folder must be locked down.** As explained in section 3, the vault relies on folder permissions that the service installer will set. Until then, a vault made by the command-line tool has ordinary permissions.
+- **The folder must be locked down.** As explained in section 3, the vault relies on folder permissions that the service sets when it is installed. A vault made by the command-line tool somewhere else has ordinary permissions.
 - **Original permissions aren't kept.** A restored file gets the default permissions of the folder it's restored to.
 - **Losing the key loses the vault.** If the key file is damaged or Windows is reinstalled, quarantined files can't be decrypted any more. That's the price of keeping them safe from everyone else.
 - **Very large files** are encrypted in memory. That's fine for programs, but the vault isn't designed for multi-gigabyte files.
