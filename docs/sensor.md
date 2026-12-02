@@ -121,5 +121,5 @@ How to read these:
 
 - **The first event is slower** because the session is still warming up. The provider is being enabled and the first buffer has to fill or be flushed. The test waits 1.5 s after starting before reading, and the first event still took about half a second.
 - **Steady state is about 12 ms** from the kernel logging the read to the sensor holding a `DecoyAccess`. The spread is small: 95% arrived within 16 ms.
-- **Cached reads are seen.** The 2000 reads all hit the file cache after the first one, and every one produced a Read event. So Kernel-File reports cached reads, not just reads that go to disk. This settles one open question for normal reads; memory-mapped reads are still untested.
+- **Cached reads are seen.** Rereading five small files 2000 times is almost certainly served from the file cache after the first read of each, and every read still produced a Read event. So Kernel-File reports cached reads, not just reads that go to disk. This settles one open question for normal reads; memory-mapped reads are still untested.
 - **No loss at this load.** 2000 events in under a tenth of a second were all delivered.
