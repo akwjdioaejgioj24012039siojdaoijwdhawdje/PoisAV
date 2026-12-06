@@ -8,7 +8,7 @@ A plain-language version is in [explained/04-trust-engine.md](explained/04-trust
 
 ```
 executable path ──► signature check ──┐
-                ──► location class  ──┼──► Facts ──► decide() ──► Verdict { decision, reasons }
+                ──► location class  ──┼──► Facts ──► decide() ──► Verdict { decision, reasons, deciding_reason }
                 ──► allowlist match ──┤
 parent path     ──► genuine Explorer? ┘
 ```
@@ -131,7 +131,7 @@ Notes:
 - **Row 4** applies to any access, even a read. Reading a decoy is how a thief finds valuables; a program running from Downloads has no business there.
 - **Row 5.** Changing, renaming or deleting a decoy is never normal, even for a trusted program started by the user. The process is frozen, not killed, because a trusted program can be hijacked, and the user should decide.
 - **Row 6.** "Parent is Explorer" means the parent's path is exactly `%SystemRoot%\explorer.exe` *and* it is validly signed. A fake `explorer.exe` elsewhere doesn't count. This is the "user double-clicked the file" case.
-- Every verdict carries plain-language `reasons`, in the order they were considered, for the user-facing report.
+- Every verdict carries plain-language `reasons`, in the order they were considered, for the user-facing report, and a `deciding_reason`: the one that decided the row. For a kill that is the untrusted fact (unsigned, invalid signature, user-writable location; joined with "; " if more than one); for the other rows it is the reason added for that row. The service log and `poisav incidents` show this one.
 
 ## Cache
 
