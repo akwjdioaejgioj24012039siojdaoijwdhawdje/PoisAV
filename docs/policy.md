@@ -69,7 +69,7 @@ The trial counts from the first `poisav service install`, kept in `%ProgramData%
 
 Deploying it:
 
-- **One machine:** copy `PoisAV.admx` to `%SystemRoot%\PolicyDefinitions\` and `PoisAV.adml` to `%SystemRoot%\PolicyDefinitions\en-US\`, then open `gpedit.msc`.
+- **One machine:** copy `PoisAV.admx` to `%SystemRoot%\PolicyDefinitions\` and `PoisAV.adml` to `%SystemRoot%\PolicyDefinitions\en-US\`, then open `gpedit.msc`. The MSI installs both files to `C:\Program Files\PoisAV\admx`.
 - **A domain:** copy them to the Central Store, `\\<domain>\SYSVOL\<domain>\Policies\PolicyDefinitions\` (and its `en-US\`), then edit a GPO in `gpmc.msc`.
 
 The settings appear under **Computer Configuration › Administrative Templates › PoisAV**:
