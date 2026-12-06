@@ -123,6 +123,27 @@ pub fn install(executable: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Points an installed service at `executable` and reapplies every setting
+/// [`install`] makes (used on repair and upgrade).
+pub fn update(executable: &Path) -> Result<(), String> {
+    let service = open(install_access(), "updating the service")?;
+    service
+        .change_config(&service_info(executable))
+        .map_err(|e| step_failed(e, "updating the service"))?;
+    service
+        .set_description(SERVICE_DESCRIPTION)
+        .map_err(|e| step_failed(e, "setting the description"))?;
+    service
+        .set_delayed_auto_start(true)
+        .map_err(|e| step_failed(e, "setting delayed start"))?;
+    service
+        .update_failure_actions(failure_actions())
+        .map_err(|e| step_failed(e, "setting recovery actions"))?;
+    service
+        .set_failure_actions_on_non_crash_failures(true)
+        .map_err(|e| step_failed(e, "setting recovery actions for non-crash failures"))
+}
+
 fn open(access: ServiceAccess, what: &str) -> Result<windows_service::service::Service, String> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|e| explain(e, "connecting to the Service Control Manager"))?;
@@ -165,6 +186,14 @@ pub fn start() -> Result<(), String> {
         .start::<&str>(&[])
         .map_err(|e| explain(e, "starting the service"))?;
     wait_for(&service, ServiceState::Running, Duration::from_secs(30))
+}
+
+/// Starts the service unless it is already running.
+pub fn ensure_running() -> Result<(), String> {
+    if query()? == Some(ServiceState::Running) {
+        return Ok(());
+    }
+    start()
 }
 
 /// Stops the service and waits until it has stopped.

@@ -15,7 +15,8 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 - [x] Windows service and admin CLI: runs the whole chain as LocalSystem, one incident per process, admin-only pipe API (`poisav service`, `status`, `incidents`, `decide`; see [docs/service.md](docs/service.md))
 - [x] Logging and policy: Event Log source with fixed event IDs, rotated JSON logs, Group Policy (ADMX) settings and a 7-day watch-only trial after install (see [docs/logging.md](docs/logging.md), [docs/policy.md](docs/policy.md))
 - [x] Simulator and end-to-end tests: harmless fake ransomware (steal, encrypt, slow, undo) and admin-only tests of the whole chain, also run in CI (see [docs/testing.md](docs/testing.md))
-- [ ] Reports, notifications, installer
+- [x] Installer: an MSI that sets up the service, locks down its data folder and takes the watch-only trial length and decoy folders as properties (see [docs/installer.md](docs/installer.md))
+- [ ] Reports, notifications
 
 ## What it will do
 
@@ -57,6 +58,7 @@ cargo run -p poisav-cli -- decoys remove
 - `crates/poisav-service`: the Windows service: pipeline, incident dedup, admin pipe API
 - `crates/poisav-cli`: the `poisav` admin command-line tool
 - `crates/poisav-simulator`: harmless fake ransomware, for tests only. It runs only in a folder marked with `.poisav-test-folder` and `--undo` reverses it ([docs/testing.md](docs/testing.md))
+- `packaging`: the MSI source (`wix`), its build script and the Group Policy templates (`admx`)
 - `docs/adr`: architecture decision records
 - `.github/workflows`: continuous integration
 

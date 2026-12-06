@@ -14,6 +14,7 @@ use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
 mod admin;
 mod quarantine;
 mod respond;
+mod setup;
 mod trust;
 mod watch;
 
@@ -390,7 +391,11 @@ mod tests {
         assert!(matches!(
             cli.command,
             Command::Service {
-                command: admin::ServiceCommand::Install { exe: None }
+                command: admin::ServiceCommand::Install {
+                    exe: None,
+                    start: false,
+                    ..
+                }
             }
         ));
         let cli = Cli::try_parse_from(["poisav", "quarantine", "list", "--service"]).unwrap();
@@ -412,5 +417,75 @@ mod tests {
         };
         assert_eq!(registry, PathBuf::from("r.json"));
         assert!(opens);
+    }
+
+    /// The command lines the MSI runs (`packaging/wix/PoisAV.wxs`), with the
+    /// properties filled in, must parse.
+    #[test]
+    fn msi_command_lines_parse() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packaging/wix/PoisAV.wxs"
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        let doc = roxmltree::Document::parse(&text).unwrap();
+        let values: Vec<&str> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("SetProperty"))
+            .filter_map(|n| n.attribute("Value"))
+            .collect();
+        assert_eq!(values.len(), 3, "install, uninstall, uninstall with vault");
+        for (days, folders) in [("", ""), ("0", r"D:\Shares\Finance;D:\Shares\HR")] {
+            for v in &values {
+                let line = v
+                    .replace("[#poisav.exe]", r"C:\Program Files\PoisAV\poisav.exe")
+                    .replace("[WATCHONLYDAYS]", days)
+                    .replace("[DECOYFOLDERS]", folders);
+                assert!(!line.contains('['), "unfilled property in {line}");
+                // Split like the Windows command line: quotes group, aren't kept.
+                let mut args = Vec::new();
+                let (mut cur, mut quoted, mut any) = (String::new(), false, false);
+                for c in line.chars() {
+                    match c {
+                        '"' => {
+                            quoted = !quoted;
+                            any = true;
+                        }
+                        ' ' if !quoted => {
+                            if any {
+                                args.push(std::mem::take(&mut cur));
+                            }
+                            any = false;
+                        }
+                        c => {
+                            cur.push(c);
+                            any = true;
+                        }
+                    }
+                }
+                if any {
+                    args.push(cur);
+                }
+                let cli = Cli::try_parse_from(&args).unwrap_or_else(|e| panic!("{line}: {e}"));
+                let Command::Service { command } = cli.command else {
+                    panic!("{line}: not a service command");
+                };
+                if let admin::ServiceCommand::Install {
+                    watch_only_days,
+                    decoy_folders,
+                    start,
+                    ..
+                } = command
+                {
+                    assert!(start);
+                    let s = setup::InstallSettings::parse(
+                        watch_only_days.as_deref(),
+                        decoy_folders.as_deref(),
+                    )
+                    .unwrap();
+                    assert_eq!(s.is_empty(), days.is_empty(), "{line}");
+                }
+            }
+        }
     }
 }
