@@ -14,6 +14,7 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 - [x] Quarantine vault: AES-256-GCM encrypted, DPAPI-protected key, restore and delete (`poisav quarantine`, see [docs/vault.md](docs/vault.md))
 - [x] Windows service and admin CLI: runs the whole chain as LocalSystem, one incident per process, admin-only pipe API (`poisav service`, `status`, `incidents`, `decide`; see [docs/service.md](docs/service.md))
 - [x] Logging and policy: Event Log source with fixed event IDs, rotated JSON logs, Group Policy (ADMX) settings and a 7-day watch-only trial after install (see [docs/logging.md](docs/logging.md), [docs/policy.md](docs/policy.md))
+- [x] Simulator and end-to-end tests: harmless fake ransomware (steal, encrypt, slow, undo) and admin-only tests of the whole chain, also run in CI (see [docs/testing.md](docs/testing.md))
 - [ ] Reports, notifications, installer
 
 ## What it will do
@@ -55,7 +56,7 @@ cargo run -p poisav-cli -- decoys remove
 - `crates/poisav-vault`: encrypted quarantine
 - `crates/poisav-service`: the Windows service: pipeline, incident dedup, admin pipe API
 - `crates/poisav-cli`: the `poisav` admin command-line tool
-- `crates/poisav-simulator`: placeholder for a harmless fake ransomware used in tests; for now it only prints its name
+- `crates/poisav-simulator`: harmless fake ransomware, for tests only. It runs only in a folder marked with `.poisav-test-folder` and `--undo` reverses it ([docs/testing.md](docs/testing.md))
 - `docs/adr`: architecture decision records
 - `.github/workflows`: continuous integration
 

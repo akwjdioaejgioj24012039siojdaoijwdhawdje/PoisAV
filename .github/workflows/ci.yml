@@ -19,3 +19,26 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+
+  # End-to-end: the real service loop, ETW sensor and response against the
+  # harmless simulator. GitHub's Windows runners run as an administrator,
+  # which these tests need. See docs/testing.md.
+  e2e:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (release)
+        run: cargo build --release --workspace
+      - name: End-to-end tests
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release -p poisav-service --test e2e -- --ignored --nocapture --test-threads=1 2>&1 | tee e2e.log
+      - name: Metrics
+        if: always()
+        shell: bash
+        run: |
+          echo '### End-to-end metrics' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep 'E2E METRIC' e2e.log >> "$GITHUB_STEP_SUMMARY" || echo 'no metrics (the tests did not get that far)' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
