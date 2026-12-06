@@ -4,11 +4,12 @@
 //! install works without one. Unknown keys are an error, so a typo doesn't
 //! silently fall back to a default.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use poisav_response::TimeoutAction;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The pipe the service listens on.
 pub const DEFAULT_PIPE: &str = r"\\.\pipe\PoisAV";
@@ -34,6 +35,29 @@ pub enum ConfigError {
     },
 }
 
+/// Where a setting's value came from. Policy beats the config file, which
+/// beats the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// Built-in default.
+    Default,
+    /// `config.toml`.
+    ConfigFile,
+    /// `HKLM\SOFTWARE\Policies\PoisAV` (Group Policy, Intune).
+    Policy,
+}
+
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Origin::Default => "default",
+            Origin::ConfigFile => "config file",
+            Origin::Policy => "policy",
+        })
+    }
+}
+
 /// The settings, with every default filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -52,8 +76,24 @@ pub struct Config {
     pub log_dir: PathBuf,
     /// An allowlist file replacing the built-in rules, if set.
     pub allowlist: Option<PathBuf>,
-    /// Log what would be done, but never suspend, kill or remove anything.
-    pub watch_only: bool,
+    /// Watch-only mode forced on or off. `None` means the first-install trial:
+    /// on for `watch_only_days` after installation, then off.
+    pub watch_only: Option<bool>,
+    /// Length of the first-install watch-only trial. 0 = no trial.
+    pub watch_only_days: u32,
+    /// Folders the service keeps decoys in (planted at start if missing).
+    pub decoy_folders: Vec<PathBuf>,
+    /// An allowlist file whose rules are added to the built-in (or replacement)
+    /// rules.
+    pub extra_allowlist: Option<PathBuf>,
+    /// Remove autostart entries of killed programs.
+    pub autostart_cleanup: bool,
+    /// Delete JSON log files older than this many days. 0 keeps them.
+    pub log_retention_days: u32,
+    /// Start a new JSON log file at this size.
+    pub log_max_file_mb: u64,
+    /// Delete the oldest JSON log files while all together exceed this.
+    pub log_max_total_mb: u64,
     /// Also act on plain opens of a decoy (no read or write). Noisy.
     pub report_opens: bool,
     /// How long a "suspend and ask" waits for an answer.
@@ -66,6 +106,8 @@ pub struct Config {
     pub max_incidents: usize,
     /// The named pipe for the admin API.
     pub pipe_name: String,
+    /// Where each setting came from, by its config-file name.
+    pub origins: BTreeMap<String, Origin>,
 }
 
 /// The file's shape. Everything optional; see [`Config`] for meanings.
@@ -79,6 +121,13 @@ struct RawConfig {
     log_dir: Option<PathBuf>,
     allowlist: Option<PathBuf>,
     watch_only: Option<bool>,
+    watch_only_days: Option<u32>,
+    decoy_folders: Option<Vec<PathBuf>>,
+    extra_allowlist: Option<PathBuf>,
+    autostart_cleanup: Option<bool>,
+    log_retention_days: Option<u32>,
+    log_max_file_mb: Option<u64>,
+    log_max_total_mb: Option<u64>,
     report_opens: Option<bool>,
     ask_timeout_secs: Option<u64>,
     on_timeout: Option<OnTimeout>,
@@ -94,7 +143,76 @@ enum OnTimeout {
     Resume,
 }
 
+/// One setting as `poisav status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingView {
+    /// Its `config.toml` name.
+    pub name: String,
+    /// Its value, as text.
+    pub value: String,
+    /// Where it came from.
+    pub origin: Origin,
+}
+
 impl Config {
+    /// Every setting with its value and origin, in [`Config::SETTINGS`] order.
+    pub fn settings_view(&self) -> Vec<SettingView> {
+        let path = |p: &Path| p.display().to_string();
+        let opt = |p: &Option<PathBuf>| p.as_deref().map_or("(none)".to_string(), path);
+        Config::SETTINGS
+            .iter()
+            .map(|&name| {
+                let value = match name {
+                    "registry" => path(&self.registry),
+                    "vault_dir" => path(&self.vault_dir),
+                    "evidence_dir" => path(&self.evidence_dir),
+                    "undo_dir" => path(&self.undo_dir),
+                    "log_dir" => path(&self.log_dir),
+                    "allowlist" => self
+                        .allowlist
+                        .as_deref()
+                        .map_or("(built-in rules)".to_string(), path),
+                    "watch_only" => match self.watch_only {
+                        Some(v) => v.to_string(),
+                        None => "(not set: first-install trial)".to_string(),
+                    },
+                    "watch_only_days" => self.watch_only_days.to_string(),
+                    "decoy_folders" => {
+                        if self.decoy_folders.is_empty() {
+                            "(none)".to_string()
+                        } else {
+                            self.decoy_folders
+                                .iter()
+                                .map(|p| path(p))
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        }
+                    }
+                    "extra_allowlist" => opt(&self.extra_allowlist),
+                    "autostart_cleanup" => self.autostart_cleanup.to_string(),
+                    "log_retention_days" => self.log_retention_days.to_string(),
+                    "log_max_file_mb" => self.log_max_file_mb.to_string(),
+                    "log_max_total_mb" => self.log_max_total_mb.to_string(),
+                    "report_opens" => self.report_opens.to_string(),
+                    "ask_timeout_secs" => self.ask_timeout.as_secs().to_string(),
+                    "on_timeout" => match self.on_timeout {
+                        TimeoutAction::StaySuspended => "stay_suspended".to_string(),
+                        TimeoutAction::Resume => "resume".to_string(),
+                    },
+                    "dedup_window_secs" => self.dedup_window.as_secs().to_string(),
+                    "max_incidents" => self.max_incidents.to_string(),
+                    "pipe_name" => self.pipe_name.clone(),
+                    _ => String::new(),
+                };
+                SettingView {
+                    name: name.to_string(),
+                    value,
+                    origin: self.origin(name),
+                }
+            })
+            .collect()
+    }
+
     /// `%ProgramData%\PoisAV`.
     pub fn default_data_dir() -> PathBuf {
         std::env::var_os("ProgramData")
@@ -119,6 +237,9 @@ impl Config {
         if raw.max_incidents == Some(0) {
             return Err("max_incidents must be at least 1".into());
         }
+        if raw.log_max_file_mb == Some(0) || raw.log_max_total_mb == Some(0) {
+            return Err("log size limits must be at least 1 MB".into());
+        }
         Ok(Config::resolve(raw, data_dir))
     }
 
@@ -142,7 +263,70 @@ impl Config {
         }
     }
 
+    /// Every setting's name, as written in `config.toml`.
+    pub const SETTINGS: [&'static str; 20] = [
+        "registry",
+        "vault_dir",
+        "evidence_dir",
+        "undo_dir",
+        "log_dir",
+        "allowlist",
+        "watch_only",
+        "watch_only_days",
+        "decoy_folders",
+        "extra_allowlist",
+        "autostart_cleanup",
+        "log_retention_days",
+        "log_max_file_mb",
+        "log_max_total_mb",
+        "report_opens",
+        "ask_timeout_secs",
+        "on_timeout",
+        "dedup_window_secs",
+        "max_incidents",
+        "pipe_name",
+    ];
+
+    /// Where `setting` came from.
+    pub fn origin(&self, setting: &str) -> Origin {
+        self.origins
+            .get(setting)
+            .copied()
+            .unwrap_or(Origin::Default)
+    }
+
+    /// Sets an origin (used when policy overrides a value).
+    pub fn set_origin(&mut self, setting: &str, origin: Origin) {
+        self.origins.insert(setting.to_string(), origin);
+    }
+
     fn resolve(raw: RawConfig, data_dir: &Path) -> Config {
+        let mut origins = BTreeMap::new();
+        let mut from_file = |name: &str, present: bool| {
+            if present {
+                origins.insert(name.to_string(), Origin::ConfigFile);
+            }
+        };
+        from_file("registry", raw.registry.is_some());
+        from_file("vault_dir", raw.vault_dir.is_some());
+        from_file("evidence_dir", raw.evidence_dir.is_some());
+        from_file("undo_dir", raw.undo_dir.is_some());
+        from_file("log_dir", raw.log_dir.is_some());
+        from_file("allowlist", raw.allowlist.is_some());
+        from_file("watch_only", raw.watch_only.is_some());
+        from_file("watch_only_days", raw.watch_only_days.is_some());
+        from_file("decoy_folders", raw.decoy_folders.is_some());
+        from_file("extra_allowlist", raw.extra_allowlist.is_some());
+        from_file("autostart_cleanup", raw.autostart_cleanup.is_some());
+        from_file("log_retention_days", raw.log_retention_days.is_some());
+        from_file("log_max_file_mb", raw.log_max_file_mb.is_some());
+        from_file("log_max_total_mb", raw.log_max_total_mb.is_some());
+        from_file("report_opens", raw.report_opens.is_some());
+        from_file("ask_timeout_secs", raw.ask_timeout_secs.is_some());
+        from_file("on_timeout", raw.on_timeout.is_some());
+        from_file("dedup_window_secs", raw.dedup_window_secs.is_some());
+        from_file("max_incidents", raw.max_incidents.is_some());
+        from_file("pipe_name", raw.pipe_name.is_some());
         let path = |p: Option<PathBuf>, default: &str| {
             let p = p.unwrap_or_else(|| PathBuf::from(default));
             if p.is_absolute() {
@@ -159,7 +343,14 @@ impl Config {
             undo_dir: path(raw.undo_dir, "Undo"),
             log_dir: path(raw.log_dir, "Logs"),
             allowlist: raw.allowlist.map(|p| path(Some(p), "")),
-            watch_only: raw.watch_only.unwrap_or(false),
+            watch_only: raw.watch_only,
+            watch_only_days: raw.watch_only_days.unwrap_or(7),
+            decoy_folders: raw.decoy_folders.unwrap_or_default(),
+            extra_allowlist: raw.extra_allowlist.map(|p| path(Some(p), "")),
+            autostart_cleanup: raw.autostart_cleanup.unwrap_or(true),
+            log_retention_days: raw.log_retention_days.unwrap_or(30),
+            log_max_file_mb: raw.log_max_file_mb.unwrap_or(10),
+            log_max_total_mb: raw.log_max_total_mb.unwrap_or(200),
             report_opens: raw.report_opens.unwrap_or(false),
             ask_timeout: Duration::from_secs(raw.ask_timeout_secs.unwrap_or(120)),
             on_timeout: match raw.on_timeout {
@@ -169,6 +360,7 @@ impl Config {
             dedup_window: Duration::from_secs(raw.dedup_window_secs.unwrap_or(600)),
             max_incidents: raw.max_incidents.unwrap_or(1000),
             pipe_name: raw.pipe_name.unwrap_or_else(|| DEFAULT_PIPE.to_string()),
+            origins,
         }
     }
 }
@@ -188,7 +380,12 @@ mod tests {
         assert_eq!(c.registry, base().join("decoys.json"));
         assert_eq!(c.vault_dir, base().join("Quarantine"));
         assert_eq!(c.evidence_dir, base().join("Evidence"));
-        assert!(!c.watch_only);
+        assert_eq!(c.watch_only, None, "unset: the first-install trial decides");
+        assert_eq!(c.watch_only_days, 7);
+        assert!(c.decoy_folders.is_empty());
+        assert!(c.autostart_cleanup);
+        assert_eq!(c.log_retention_days, 30);
+        assert_eq!(c.origin("watch_only_days"), Origin::Default);
         assert!(!c.report_opens);
         assert_eq!(c.ask_timeout, Duration::from_secs(120));
         assert_eq!(c.on_timeout, TimeoutAction::StaySuspended);
@@ -203,6 +400,11 @@ mod tests {
         let c = Config::parse(
             r#"
 watch_only = true
+watch_only_days = 3
+decoy_folders = ['C:\Users\Public\Documents']
+extra_allowlist = "extra.toml"
+autostart_cleanup = false
+log_retention_days = 90
 report_opens = true
 ask_timeout_secs = 30
 on_timeout = "resume"
@@ -215,7 +417,17 @@ pipe_name = '\\.\pipe\PoisAV-test'
             &base(),
         )
         .unwrap();
-        assert!(c.watch_only);
+        assert_eq!(c.watch_only, Some(true));
+        assert_eq!(c.watch_only_days, 3);
+        assert_eq!(
+            c.decoy_folders,
+            vec![PathBuf::from(r"C:\Users\Public\Documents")]
+        );
+        assert_eq!(c.extra_allowlist, Some(base().join("extra.toml")));
+        assert!(!c.autostart_cleanup);
+        assert_eq!(c.log_retention_days, 90);
+        assert_eq!(c.origin("watch_only"), Origin::ConfigFile);
+        assert_eq!(c.origin("log_max_file_mb"), Origin::Default);
         assert!(c.report_opens);
         assert_eq!(c.ask_timeout, Duration::from_secs(30));
         assert_eq!(c.on_timeout, TimeoutAction::Resume);
@@ -244,7 +456,7 @@ pipe_name = '\\.\pipe\PoisAV-test'
         let path = dir.path().join("config.toml");
         assert_eq!(Config::load(&path).unwrap(), Config::defaults(dir.path()));
         std::fs::write(&path, "watch_only = true\n").unwrap();
-        assert!(Config::load(&path).unwrap().watch_only);
+        assert_eq!(Config::load(&path).unwrap().watch_only, Some(true));
         std::fs::write(&path, "watch_only = \n").unwrap();
         let err = Config::load(&path).unwrap_err().to_string();
         assert!(err.contains("config.toml"), "{err}");

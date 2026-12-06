@@ -4,15 +4,13 @@
 #![cfg(windows)]
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use poisav_decoys::Registry;
+use poisav_decoys::{DecoyManager, PlantOutcome, Registry};
 use poisav_response::{
     Quarantine, Responder, ResponseOptions, StubQuarantine, WindowsAutostarts, WindowsOps,
 };
@@ -25,9 +23,13 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 
 use crate::api::{self, Context, Shared};
+use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
+use crate::events::{Event, EventId, EventLogSink, EventSink};
+use crate::jsonlog::{JsonLog, Limits};
 use crate::pipe::{PipeServer, SERVICE_PIPE_SDDL};
 use crate::pipeline::{next_incident_id, now_ms, Pipeline, PipelineSettings};
+use crate::policy::{watch_only_state, watch_only_update, InstallState, RegistryPolicy};
 use crate::{format_utc, SERVICE_NAME};
 
 /// The pipeline with the real Windows parts.
@@ -36,60 +38,96 @@ pub type WindowsPipeline =
 
 /// How long to wait between attempts to (re)start the sensor.
 const SENSOR_RETRY: Duration = Duration::from_secs(30);
+/// At most one "ETW events lost" event this often.
+const LOST_EVENTS_EVERY: Duration = Duration::from_secs(60);
+/// Decoys planted in each policy folder that has none.
+const DECOYS_PER_FOLDER: usize = 5;
 
-/// Writes timestamped lines to `service.log`, and to the console in `--console`
-/// mode.
+/// Where everything is reported: the Event Log, the JSON-lines log, and the
+/// console in `--console` mode.
 pub struct Logger {
-    file: Mutex<Option<File>>,
+    event_log: Option<EventLogSink>,
+    json: JsonLog<SystemClock>,
     console: bool,
 }
 
 impl Logger {
-    /// Appends to `<dir>\service.log` (creating the folder). If that fails, logs
-    /// to the console only.
-    pub fn open(dir: &Path, console: bool) -> Logger {
-        let file = std::fs::create_dir_all(dir)
-            .and_then(|()| {
-                OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(dir.join("service.log"))
-            })
-            .ok();
+    /// Opens the event source `PoisAV` and the JSON log in `dir`.
+    pub fn open(dir: &Path, limits: Limits, console: bool) -> Logger {
         Logger {
-            file: Mutex::new(file),
+            event_log: EventLogSink::open(SERVICE_NAME).ok(),
+            json: JsonLog::new(dir, limits, SystemClock),
             console,
         }
     }
 
-    /// Logs one line.
-    pub fn log(&self, message: &str) {
-        let line = format!("{}  {message}", format_utc(SystemTime::now()));
+    /// A diagnostic line: JSON log and console only, no event id.
+    pub fn note(&self, message: &str) {
         if self.console {
-            println!("{line}");
+            println!("{}  {message}", format_utc(std::time::SystemTime::now()));
         }
-        if let Ok(mut guard) = self.file.lock() {
-            if let Some(f) = guard.as_mut() {
-                let _ = writeln!(f, "{line}");
-            }
+        let _ = self.json.write_value(&serde_json::json!({
+            "time": format_utc(std::time::SystemTime::now()),
+            "unix_ms": now_ms(),
+            "note": message,
+        }));
+    }
+}
+
+impl EventSink for Logger {
+    fn write(&self, event: &Event) {
+        if self.console {
+            println!(
+                "{}  [{}] {}",
+                format_utc(std::time::SystemTime::now()),
+                event.id.code(),
+                event.text().replace("\r\n", "\n      ")
+            );
+        }
+        self.json.write(event);
+        if let Some(e) = &self.event_log {
+            e.write(event);
         }
     }
 }
 
+fn problem(log: &Logger, message: String) {
+    log.write(&Event::new(EventId::ServiceProblem, message));
+}
+
+/// Loads `config.toml`, then applies machine policy over it.
+pub fn effective_config(path: &Path) -> Result<(Config, Vec<String>), String> {
+    let mut config = Config::load(path).map_err(|e| e.to_string())?;
+    let warnings = crate::policy::apply(&mut config, &RegistryPolicy);
+    Ok((config, warnings))
+}
+
+fn load_allowlist(path: &Path) -> Result<Allowlist, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("reading allowlist {}: {e}", path.display()))?;
+    Allowlist::parse(&text, |v| std::env::var(v).ok())
+        .map_err(|e| format!("allowlist {}: {e}", path.display()))
+}
+
 /// Builds the pipeline from the config.
-fn build_pipeline(config: &Config, log: &Logger) -> Result<WindowsPipeline, String> {
-    let allowlist = match &config.allowlist {
-        Some(path) => {
-            let text = std::fs::read_to_string(path)
-                .map_err(|e| format!("reading allowlist {}: {e}", path.display()))?;
-            Some(
-                Allowlist::parse(&text, |v| std::env::var(v).ok())
-                    .map_err(|e| format!("allowlist {}: {e}", path.display()))?,
-            )
-        }
-        None => None,
+fn build_pipeline(
+    config: &Config,
+    watch_only: bool,
+    log: &Arc<Logger>,
+) -> Result<WindowsPipeline, String> {
+    let mut allowlist = match &config.allowlist {
+        Some(path) => load_allowlist(path)?,
+        None => Allowlist::default_rules(),
     };
-    let trust = Arc::new(poisav_trust::system_engine(allowlist));
+    if let Some(extra) = &config.extra_allowlist {
+        match load_allowlist(extra) {
+            Ok(rules) => allowlist.extend(rules),
+            // A broken extra list (often on a network share) must not stop
+            // protection; the built-in rules still apply.
+            Err(e) => problem(log, format!("Extra allowlist ignored: {e}")),
+        }
+    }
+    let trust = Arc::new(poisav_trust::system_engine(Some(allowlist)));
     let quarantine: Box<dyn Quarantine + Send> = match Vault::open(
         &config.vault_dir,
         &Dpapi {
@@ -98,10 +136,13 @@ fn build_pipeline(config: &Config, log: &Logger) -> Result<WindowsPipeline, Stri
     ) {
         Ok(v) => Box::new(v),
         Err(e) => {
-            log.log(&format!(
-                    "WARNING: could not open the vault {}: {e}. Killed programs will not be quarantined.",
+            problem(
+                log,
+                format!(
+                    "Could not open the quarantine vault {}: {e}. Killed programs will not be quarantined.",
                     config.vault_dir.display()
-                ));
+                ),
+            );
             Box::new(StubQuarantine::default())
         }
     };
@@ -111,9 +152,10 @@ fn build_pipeline(config: &Config, log: &Logger) -> Result<WindowsPipeline, Stri
         quarantine,
         trust.clone(),
         ResponseOptions {
-            watch_only: config.watch_only,
+            watch_only,
             ask_timeout: config.ask_timeout,
             on_timeout: config.on_timeout,
+            autostart_cleanup: config.autostart_cleanup,
         },
     );
     Ok(Pipeline::new(
@@ -127,7 +169,63 @@ fn build_pipeline(config: &Config, log: &Logger) -> Result<WindowsPipeline, Stri
             evidence_dir: Some(config.evidence_dir.clone()),
             first_id: next_incident_id(&config.evidence_dir),
         },
-    ))
+    )
+    .with_events(log.clone()))
+}
+
+/// Plants decoys in each policy/config folder that has none yet, and checks
+/// the existing ones.
+fn keep_decoy_folders(config: &Config, log: &Logger) {
+    let mut manager = match DecoyManager::open(&config.registry) {
+        Ok(m) => m,
+        Err(e) => {
+            problem(
+                log,
+                format!(
+                    "Could not open the decoy registry {}: {e}",
+                    config.registry.display()
+                ),
+            );
+            return;
+        }
+    };
+    api::report_integrity(log, &manager.verify());
+    for folder in &config.decoy_folders {
+        let has_decoys = manager
+            .list()
+            .iter()
+            .any(|r| r.path.parent() == Some(folder.as_path()));
+        if has_decoys {
+            continue;
+        }
+        match manager.plant(folder, DECOYS_PER_FOLDER) {
+            Ok(PlantOutcome::Planted(records)) => log.write(
+                &Event::new(
+                    EventId::DecoysPlanted,
+                    format!(
+                        "Planted {} decoys in {} (decoy_folders, from {}).",
+                        records.len(),
+                        folder.display(),
+                        config.origin("decoy_folders")
+                    ),
+                )
+                .field("folder", folder)
+                .field("count", records.len())
+                .field(
+                    "decoys",
+                    records.iter().map(|r| &r.path).collect::<Vec<_>>(),
+                ),
+            ),
+            Ok(PlantOutcome::Skipped(reason)) => problem(
+                log,
+                format!("Did not plant decoys in {}: {reason}", folder.display()),
+            ),
+            Err(e) => problem(
+                log,
+                format!("Could not plant decoys in {}: {e}", folder.display()),
+            ),
+        }
+    }
 }
 
 type Running = (Sensor<EtwSource>, Receiver<DecoyAccess>);
@@ -135,8 +233,12 @@ type Running = (Sensor<EtwSource>, Receiver<DecoyAccess>);
 /// Loads the decoy registry and starts ETW. `None` (with the reason recorded in
 /// `shared`) if there are no decoys or ETW won't start.
 fn start_sensor(config: &Config, shared: &Shared, log: &Logger) -> Option<Running> {
-    let problem = |msg: String| {
-        log.log(&msg);
+    let fail = |msg: String, event: bool| {
+        if event {
+            log.write(&Event::new(EventId::SensorError, msg.clone()));
+        } else {
+            log.note(&msg);
+        }
         if let Ok(mut p) = shared.sensor_problem.lock() {
             *p = Some(msg);
         }
@@ -146,7 +248,7 @@ fn start_sensor(config: &Config, shared: &Shared, log: &Logger) -> Option<Runnin
     let registry = if config.registry.exists() {
         match Registry::load(&config.registry) {
             Ok(r) => r,
-            Err(e) => return problem(format!("reading {}: {e}", config.registry.display())),
+            Err(e) => return fail(format!("reading {}: {e}", config.registry.display()), true),
         }
     } else {
         Registry::default()
@@ -154,10 +256,13 @@ fn start_sensor(config: &Config, shared: &Shared, log: &Logger) -> Option<Runnin
     let decoys = DecoySet::from_registry(&registry);
     shared.decoys.store(decoys.len(), Ordering::SeqCst);
     if decoys.is_empty() {
-        return problem(format!(
-            "no decoys in {}; plant some with `poisav decoys plant --service --dir <folder>`",
-            config.registry.display()
-        ));
+        return fail(
+            format!(
+                "no decoys in {}; plant some with `poisav decoys plant --service --dir <folder>` or set DecoyFolders",
+                config.registry.display()
+            ),
+            false,
+        );
     }
     let count = decoys.len();
     let options = SensorOptions {
@@ -167,14 +272,14 @@ fn start_sensor(config: &Config, shared: &Shared, log: &Logger) -> Option<Runnin
     };
     match Sensor::start(EtwSource::new(), decoys, VolumeMap::from_system(), options) {
         Ok(running) => {
-            log.log(&format!("sensor started, watching {count} decoys"));
+            log.note(&format!("sensor started, watching {count} decoys"));
             if let Ok(mut p) = shared.sensor_problem.lock() {
                 *p = None;
             }
             shared.sensor_running.store(true, Ordering::SeqCst);
             Some(running)
         }
-        Err(e) => problem(format!("starting the ETW sensor: {e}")),
+        Err(e) => fail(format!("The ETW sensor could not start: {e}"), true),
     }
 }
 
@@ -184,42 +289,117 @@ fn stop_sensor(running: Option<Running>, shared: &Shared, log: &Logger) {
         let (events, buffers) = (lost.events(), lost.realtime_buffers());
         sensor.stop();
         shared.sensor_running.store(false, Ordering::SeqCst);
-        log.log(&format!(
+        log.note(&format!(
             "sensor stopped ({events} events and {buffers} buffers lost)"
         ));
     }
 }
 
-fn describe(h: &crate::pipeline::Handled, pipeline: &WindowsPipeline) -> Option<String> {
-    crate::pipeline::log_line(h, pipeline.incident(h.incident)?)
+/// Watch-only as the trial and settings decide it, unless an administrator
+/// overrode it with `poisav watch-only`. Reports 1002 when the trial ends.
+fn update_watch_only(
+    config: &Config,
+    installed: u64,
+    clock: &dyn Clock,
+    shared: &Shared,
+    pipeline: &mut WindowsPipeline,
+    log: &Logger,
+) {
+    let overridden = shared
+        .watch_only_override
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .is_some();
+    let update = watch_only_update(config, installed, clock, pipeline.watch_only(), overridden);
+    if let Some(on) = update.switch_to {
+        pipeline.set_watch_only(on);
+        if update.trial_ended {
+            log.write(
+                &Event::new(
+                    EventId::WatchOnlyEnded,
+                    format!(
+                        "The first-install watch-only period ({} days) has ended. PoisAV now suspends and kills programs that tamper with decoys.",
+                        config.watch_only_days
+                    ),
+                )
+                .field("watch_only_days", config.watch_only_days)
+                .field("origin", config.origin("watch_only_days")),
+            );
+        }
+    }
+    if let Ok(mut s) = shared.watch_only_state.lock() {
+        *s = Some(update.state);
+    }
 }
 
 /// Runs everything until `stop` is set: hardens the data folder, builds the
 /// pipeline, serves the pipe API, runs the sensor and routes every decoy access
 /// through the pipeline.
-pub fn run(config: Config, stop: Arc<AtomicBool>, log: &Logger) -> Result<(), String> {
-    log.log(&format!(
-        "PoisAV {} starting (data folder {}, watch-only {})",
-        env!("CARGO_PKG_VERSION"),
-        config.data_dir.display(),
-        config.watch_only
-    ));
+pub fn run(
+    config: Config,
+    warnings: Vec<String>,
+    stop: Arc<AtomicBool>,
+    log: Arc<Logger>,
+) -> Result<(), String> {
+    let clock = SystemClock;
     if let Err(e) = crate::acl::harden_dir(&config.data_dir)
         .and_then(|()| crate::acl::take_ownership(&config.data_dir))
     {
-        log.log(&format!(
-            "WARNING: could not lock down {}: {e}",
-            config.data_dir.display()
-        ));
+        problem(
+            &log,
+            format!("Could not lock down {}: {e}", config.data_dir.display()),
+        );
     }
-    let pipeline = Arc::new(Mutex::new(build_pipeline(&config, log)?));
+    for w in &warnings {
+        problem(&log, format!("Policy: {w}"));
+    }
+    let installed = match InstallState::load_or_create(&config.data_dir, clock.now_ms()) {
+        Ok(s) => s.installed_unix_ms,
+        Err(e) => {
+            problem(&log, format!("Could not read or write state.json: {e}"));
+            clock.now_ms()
+        }
+    };
+    let wo = watch_only_state(&config, installed, clock.now_ms());
+    log.write(
+        &Event::new(
+            EventId::ServiceStarted,
+            format!(
+                "PoisAV {} started. Watch-only: {} ({}).",
+                env!("CARGO_PKG_VERSION"),
+                if wo.on { "on" } else { "off" },
+                wo.reason
+            ),
+        )
+        .field("version", env!("CARGO_PKG_VERSION"))
+        .field("data_dir", &config.data_dir)
+        .field("watch_only", wo.on)
+        .field("settings", config.settings_view()),
+    );
+    keep_decoy_folders(&config, &log);
+
+    let mut built = build_pipeline(&config, wo.on, &log)?;
     let shared = Arc::new(Shared {
         started_unix_ms: now_ms(),
         ..Default::default()
     });
+    if let Ok(mut s) = shared.settings.lock() {
+        *s = config.settings_view();
+    }
+    if let Ok(mut s) = shared.settings_warnings.lock() {
+        *s = warnings;
+    }
+    update_watch_only(&config, installed, &clock, &shared, &mut built, &log);
+    let pipeline = Arc::new(Mutex::new(built));
 
     let server = {
-        let (pipeline, shared, config) = (pipeline.clone(), shared.clone(), config.clone());
+        let (pipeline, shared, config, api_log) = (
+            pipeline.clone(),
+            shared.clone(),
+            config.clone(),
+            log.clone(),
+        );
         let vault_dir = config.vault_dir.clone();
         let open_vault = move || {
             Vault::open(
@@ -236,32 +416,39 @@ pub fn run(config: Config, stop: Arc<AtomicBool>, log: &Logger) -> Result<(), St
                 registry: &config.registry,
                 data_dir: &config.data_dir,
                 vault: &open_vault,
+                events: &*api_log,
             };
             api::handle(&pipeline, &ctx, request)
         });
         match PipeServer::start(&config.pipe_name, SERVICE_PIPE_SDDL, handler) {
             Ok(s) => {
-                log.log(&format!("admin API listening on {}", config.pipe_name));
+                log.note(&format!("admin API listening on {}", config.pipe_name));
                 Some(s)
             }
             Err(e) => {
-                log.log(&format!(
-                    "WARNING: admin API not available: creating {} failed: {e} (another program may own the name)",
-                    config.pipe_name
-                ));
+                problem(
+                    &log,
+                    format!(
+                        "The admin API is not available: creating {} failed: {e} (another program may own the name).",
+                        config.pipe_name
+                    ),
+                );
                 None
             }
         }
     };
 
-    let mut sensor = start_sensor(&config, &shared, log);
+    let mut sensor = start_sensor(&config, &shared, &log);
     let mut last_attempt = Instant::now();
+    let mut lost_reported = 0u64;
+    let mut last_lost_event = Instant::now() - LOST_EVENTS_EVERY;
     while !stop.load(Ordering::SeqCst) {
         if shared.reload.swap(false, Ordering::SeqCst) {
-            log.log("decoy registry changed; restarting the sensor");
-            stop_sensor(sensor.take(), &shared, log);
-            sensor = start_sensor(&config, &shared, log);
+            log.note("decoy registry changed; restarting the sensor");
+            stop_sensor(sensor.take(), &shared, &log);
+            sensor = start_sensor(&config, &shared, &log);
             last_attempt = Instant::now();
+            lost_reported = 0;
         }
         let mut events = Vec::new();
         match &sensor {
@@ -273,22 +460,38 @@ pub fn run(config: Config, stop: Arc<AtomicBool>, log: &Logger) -> Result<(), St
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => {
-                        log.log("the ETW session ended unexpectedly");
-                        stop_sensor(sensor.take(), &shared, log);
+                        log.write(&Event::new(
+                            EventId::SensorError,
+                            "The ETW session ended unexpectedly; PoisAV will try to restart it.",
+                        ));
+                        stop_sensor(sensor.take(), &shared, &log);
                         last_attempt = Instant::now();
                         continue;
                     }
                 }
                 let lost = s.source().lost_events();
-                shared.lost_events.store(
-                    u64::from(lost.events()) + u64::from(lost.realtime_buffers()),
-                    Ordering::SeqCst,
-                );
+                let total = u64::from(lost.events()) + u64::from(lost.realtime_buffers());
+                shared.lost_events.store(total, Ordering::SeqCst);
+                if total > lost_reported && last_lost_event.elapsed() >= LOST_EVENTS_EVERY {
+                    log.write(
+                        &Event::new(
+                            EventId::EtwEventsLost,
+                            format!(
+                                "ETW dropped {} events or buffers since the sensor started; some decoy accesses may have been missed.",
+                                total
+                            ),
+                        )
+                        .field("lost_events", lost.events())
+                        .field("lost_buffers", lost.realtime_buffers()),
+                    );
+                    lost_reported = total;
+                    last_lost_event = Instant::now();
+                }
             }
             None => {
                 std::thread::sleep(Duration::from_millis(500));
                 if last_attempt.elapsed() >= SENSOR_RETRY {
-                    sensor = start_sensor(&config, &shared, log);
+                    sensor = start_sensor(&config, &shared, &log);
                     last_attempt = Instant::now();
                 }
             }
@@ -297,43 +500,46 @@ pub fn run(config: Config, stop: Arc<AtomicBool>, log: &Logger) -> Result<(), St
             return Err("the pipeline lock was poisoned".into());
         };
         for event in &events {
-            let handled = p.handle(event);
-            if let Some(line) = describe(&handled, &p) {
-                log.log(&line);
-            }
+            p.handle(event);
         }
-        for id in p.tick(now_ms()) {
-            log.log(&format!("incident {id}: nobody answered in time"));
-        }
+        p.tick(now_ms());
+        update_watch_only(&config, installed, &clock, &shared, &mut p, &log);
         for e in p.flush() {
-            log.log(&format!("WARNING: {e}"));
+            problem(&log, e);
         }
     }
 
-    log.log("stopping");
-    stop_sensor(sensor, &shared, log);
+    stop_sensor(sensor, &shared, &log);
     if let Some(s) = server {
         s.stop();
     }
-    log.log("stopped");
+    log.write(&Event::new(EventId::ServiceStopped, "PoisAV stopped."));
     Ok(())
+}
+
+fn limits(config: &Config) -> Limits {
+    Limits {
+        max_file_bytes: config.log_max_file_mb * 1024 * 1024,
+        max_total_bytes: config.log_max_total_mb * 1024 * 1024,
+        retention_days: config.log_retention_days,
+    }
 }
 
 /// `--console`: run in the foreground until Ctrl+C.
 pub fn run_console(config_path: &Path) -> Result<(), String> {
-    let config = Config::load(config_path).map_err(|e| e.to_string())?;
+    let (config, warnings) = effective_config(config_path)?;
     if !poisav_sensor_etw::is_elevated() {
         return Err(crate::scm::NOT_ELEVATED.into());
     }
-    let log = Logger::open(&config.log_dir, true);
+    let log = Arc::new(Logger::open(&config.log_dir, limits(&config), true));
     let stop = Arc::new(AtomicBool::new(false));
     {
         let stop = stop.clone();
         ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))
             .map_err(|e| e.to_string())?;
     }
-    log.log("console mode; press Ctrl+C to stop");
-    run(config, stop, &log)
+    log.note("console mode; press Ctrl+C to stop");
+    run(config, warnings, stop, log)
 }
 
 windows_service::define_windows_service!(ffi_service_main, service_main);
@@ -345,13 +551,15 @@ pub fn run_as_service() -> Result<(), windows_service::Error> {
 }
 
 fn service_main(_arguments: Vec<OsString>) {
-    let config_path = Config::default_path();
-    let config = Config::load(&config_path);
-    let log_dir = config
-        .as_ref()
-        .map(|c| c.log_dir.clone())
-        .unwrap_or_else(|_| Config::default_data_dir().join("Logs"));
-    let log = Logger::open(&log_dir, false);
+    let loaded = effective_config(&Config::default_path());
+    let log = Arc::new(match &loaded {
+        Ok((c, _)) => Logger::open(&c.log_dir, limits(c), false),
+        Err(_) => Logger::open(
+            &Config::default_data_dir().join("Logs"),
+            Limits::default(),
+            false,
+        ),
+    });
 
     let stop = Arc::new(AtomicBool::new(false));
     let handler = {
@@ -368,9 +576,10 @@ fn service_main(_arguments: Vec<OsString>) {
     let status = match service_control_handler::register(SERVICE_NAME, handler) {
         Ok(s) => s,
         Err(e) => {
-            log.log(&format!(
-                "registering with the Service Control Manager: {e}"
-            ));
+            problem(
+                &log,
+                format!("Registering with the Service Control Manager failed: {e}"),
+            );
             return;
         }
     };
@@ -390,13 +599,14 @@ fn service_main(_arguments: Vec<OsString>) {
         ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
         ServiceExitCode::Win32(0),
     );
-    let result = config
-        .map_err(|e| e.to_string())
-        .and_then(|config| run(config, stop, &log));
+    let result = loaded.and_then(|(config, warnings)| run(config, warnings, stop, log.clone()));
     let exit = match result {
         Ok(()) => ServiceExitCode::Win32(0),
         Err(e) => {
-            log.log(&format!("ERROR: {e}"));
+            problem(
+                &log,
+                format!("The service stopped because of an error: {e}"),
+            );
             // A service-specific error makes the recovery actions restart it.
             ServiceExitCode::ServiceSpecific(1)
         }

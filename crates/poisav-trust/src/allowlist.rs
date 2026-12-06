@@ -99,6 +99,11 @@ impl Allowlist {
     pub fn rules(&self) -> &[Rule] {
         &self.rules
     }
+
+    /// Adds `other`'s rules after these (for an extra allowlist set by policy).
+    pub fn extend(&mut self, other: Allowlist) {
+        self.rules.extend(other.rules);
+    }
 }
 
 fn build_rule(raw: RawRule, env: &impl Fn(&str) -> Option<String>) -> Result<Rule, AllowlistError> {
@@ -193,6 +198,21 @@ mod tests {
             source: SignatureSource::Catalog,
             revocation_unchecked: false,
         }
+    }
+
+    #[test]
+    fn extend_adds_rules_after_existing_ones() {
+        let mut list = Allowlist::parse("", |_| None).unwrap();
+        let extra = Allowlist::parse(
+            "[[rule]]\nname = \"backup\"\nsigners = [\"Backup Co\"]\npath = 'C:\\Program Files\\Backup\\agent.exe'\n",
+            |_| None,
+        )
+        .unwrap();
+        list.extend(extra);
+        assert_eq!(list.rules().len(), 1);
+        assert!(list
+            .find(r"C:\Program Files\Backup\agent.exe", &signed("Backup Co"))
+            .is_some());
     }
 
     #[test]

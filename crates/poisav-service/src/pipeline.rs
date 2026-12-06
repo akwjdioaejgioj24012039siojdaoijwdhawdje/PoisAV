@@ -16,6 +16,7 @@ use poisav_sensor_etw::{AccessKind, DecoyAccess};
 use poisav_trust::{Access, SignatureVerifier, TrustEngine};
 use serde::{Deserialize, Serialize};
 
+use crate::events::{Event, EventId, EventSink, NullSink};
 use crate::incidents::{Incident, IncidentLog, Level, Observation, Sighting, State};
 
 /// The trust engine as the pipeline and the responder share it.
@@ -69,6 +70,7 @@ pub struct Pipeline<O, A, Q, V: SignatureVerifier> {
     settings: PipelineSettings,
     accesses: u64,
     dirty: std::collections::BTreeSet<u64>,
+    events: Arc<dyn EventSink>,
 }
 
 impl<O, A, Q, V> Pipeline<O, A, Q, V>
@@ -95,7 +97,14 @@ where
             settings,
             accesses: 0,
             dirty: Default::default(),
+            events: Arc::new(NullSink),
         }
+    }
+
+    /// Reports events (see `docs/logging.md`) to `sink`.
+    pub fn with_events(mut self, sink: Arc<dyn EventSink>) -> Self {
+        self.events = sink;
+        self
     }
 
     /// Handles one decoy access from the sensor.
@@ -126,9 +135,55 @@ where
         let mut outcome = None;
         if observation.needs_response() {
             let inc = self.incidents.get(id).expect("just observed");
+            let program = program_name(image.as_deref());
+            self.events.write(
+                &Event::new(
+                    EventId::DecoyAccess,
+                    format!(
+                        "{program} (process {}) {access} the decoy {}.",
+                        event.pid,
+                        event.path.display()
+                    ),
+                )
+                .field("incident", id)
+                .field("pid", event.pid)
+                .field("image", &image)
+                .field("decoy", &event.path)
+                .field("access", access.to_string())
+                .field("decision", level)
+                .field("reasons", &verdict.reasons),
+            );
+            if level != Level::Ignore {
+                let escalated = matches!(observation, Observation::Escalate(_));
+                self.events.write(
+                    &Event::new(
+                        EventId::IncidentOpened,
+                        format!(
+                            "Incident {id} {}: {program} (process {}) {access} a decoy. Decision: {}.{}",
+                            if escalated { "escalated" } else { "opened" },
+                            event.pid,
+                            poisav_trust::Decision::from(level),
+                            match inc.deciding_reason.as_str() {
+                                "" => String::new(),
+                                r => format!(" Reason: {r}."),
+                            }
+                        ),
+                    )
+                    .field("incident", id)
+                    .field("pid", event.pid)
+                    .field("image", &image)
+                    .field("decoy", &event.path)
+                    .field("decision", level)
+                    .field("escalated", escalated)
+                    .field("accesses", inc.accesses)
+                    .field("deciding_reason", &inc.deciding_reason)
+                    .field("reasons", &inc.reasons),
+                );
+            }
             let (pid, level, reasons) = (inc.pid, inc.level, inc.reasons.clone());
             let report = self.responder.respond(pid, level.into(), &reasons);
             outcome = Some(report.outcome.clone());
+            self.emit_report(id, level, &report);
             self.record(id, report, now_ms());
         }
         self.save(id);
@@ -137,6 +192,127 @@ where
             observation,
             level,
             outcome,
+        }
+    }
+
+    /// Reports what a response did: suspended, waiting, killed, autostarts
+    /// removed, quarantined, or (watch-only) what would have happened.
+    fn emit_report(&self, id: u64, level: Level, r: &ResponseReport) {
+        let image = r.evidence.as_ref().and_then(|e| e.image.clone());
+        let program = program_name(image.as_deref());
+        let reasons = r
+            .evidence
+            .as_ref()
+            .map(|e| e.reasons.clone())
+            .unwrap_or_default();
+        let base = |e: Event| {
+            e.field("incident", id)
+                .field("pid", r.pid)
+                .field("image", &image)
+        };
+        if r.outcome == Outcome::WatchOnly {
+            if level != Level::Ignore {
+                let would_remove = r
+                    .remediation
+                    .as_ref()
+                    .map(|m| -> Vec<String> {
+                        m.would_remove
+                            .iter()
+                            .map(|e| e.location.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.events.write(
+                    &base(Event::new(
+                        EventId::WouldHaveActed,
+                        format!(
+                            "Watch-only: PoisAV would have acted on {program} (process {}): {}. Nothing was done. If this program is legitimate, add it to the allowlist.",
+                            r.pid,
+                            poisav_trust::Decision::from(level)
+                        ),
+                    ))
+                    .field("decision", level)
+                    .field("would_remove_autostarts", would_remove)
+                    .field("reasons", &reasons),
+                );
+            }
+            return;
+        }
+        if !r.suspended.is_empty() || !r.killed.is_empty() {
+            let mut tree = r.suspended.clone();
+            tree.extend(&r.killed);
+            tree.sort_unstable();
+            tree.dedup();
+            self.events.write(
+                &base(Event::new(
+                    EventId::ProcessSuspended,
+                    format!(
+                        "Suspended {program} (process {}) and its child processes while collecting evidence.",
+                        r.pid
+                    ),
+                ))
+                .field("processes", tree),
+            );
+        }
+        match &r.outcome {
+            Outcome::AwaitingUser => {
+                let timeout = self.settings.ask_timeout.as_secs();
+                self.events.write(
+                    &base(Event::new(
+                        EventId::NeedsDecision,
+                        format!(
+                            "{program} (process {}) is suspended and needs a decision. Run `poisav decide {id} kill` or `poisav decide {id} resume` from an elevated prompt.",
+                            r.pid
+                        ),
+                    ))
+                    .field("timeout_secs", timeout)
+                    .field("on_timeout", format!("{:?}", self.settings.on_timeout))
+                    .field("reasons", &reasons),
+                );
+            }
+            Outcome::Killed => {
+                self.events.write(
+                    &base(Event::new(
+                        EventId::ProcessKilled,
+                        format!(
+                            "Killed {program} (process {}) and its child processes.",
+                            r.pid
+                        ),
+                    ))
+                    .field("killed", &r.killed)
+                    .field("sha256", r.evidence.as_ref().and_then(|e| e.sha256.clone()))
+                    .field("reasons", &reasons),
+                );
+                for removal in r.remediation.iter().flat_map(|m| &m.removed) {
+                    self.events.write(
+                        &base(Event::new(
+                            EventId::AutostartRemoved,
+                            format!(
+                                "Removed an autostart entry that would start {program} again: {}.",
+                                removal.entry.location
+                            ),
+                        ))
+                        .field("location", removal.entry.location.to_string())
+                        .field("command", &removal.entry.command),
+                    );
+                }
+                if let Some(q) = &r.quarantine {
+                    let ok = !q.starts_with("quarantine failed") && !q.starts_with("stub");
+                    self.events.write(
+                        &base(Event::new(
+                            EventId::FileQuarantined,
+                            if ok {
+                                format!("Quarantined {program}: {q}")
+                            } else {
+                                format!("Could not quarantine {program}: {q}")
+                            },
+                        ))
+                        .field("ok", ok)
+                        .field("result", q),
+                    );
+                }
+            }
+            _ => {}
         }
     }
 
@@ -172,6 +348,19 @@ where
                         "nobody answered in time; the process stays suspended until an administrator decides"
                             .into(),
                     );
+                    self.events.write(
+                        &Event::new(
+                            EventId::DecisionTimedOut,
+                            format!(
+                                "Nobody decided incident {id} in time. Process {} stays suspended until an administrator runs `poisav decide {id} kill|resume`.",
+                                inc.pid
+                            ),
+                        )
+                        .field("incident", id)
+                        .field("pid", inc.pid)
+                        .field("image", &inc.image)
+                        .field("action", "stay_suspended"),
+                    );
                 }
                 TimeoutAction::Resume => {
                     let pid = self.incidents.get(id).expect("listed above").pid;
@@ -179,6 +368,18 @@ where
                     let inc = self.incidents.get_mut(id).expect("listed above");
                     inc.notes
                         .push("nobody answered in time; resumed, as configured".into());
+                    self.events.write(
+                        &Event::new(
+                            EventId::DecisionTimedOut,
+                            format!(
+                                "Nobody decided incident {id} in time. Process {pid} was resumed, as configured."
+                            ),
+                        )
+                        .field("incident", id)
+                        .field("pid", pid)
+                        .field("image", &inc.image)
+                        .field("action", "resume"),
+                    );
                     inc.state = resumed_state(&report.outcome);
                     inc.deadline_unix_ms = None;
                     inc.reports.push(report);
@@ -220,6 +421,7 @@ where
             }
             Choice::Resume => self.responder.resume_tree(pid),
         };
+        self.emit_report(id, Level::Kill, &report);
         let inc = self.incidents.get_mut(id).expect("checked");
         inc.notes.push(format!("an administrator chose {choice:?}"));
         inc.deadline_unix_ms = None;
@@ -233,6 +435,26 @@ where
             Choice::Resume => resumed_state(&report.outcome),
         };
         inc.reports.push(report);
+        let state = inc.state;
+        let image = inc.image.clone();
+        self.events.write(
+            &Event::new(
+                EventId::ResolvedByAdmin,
+                format!(
+                    "An administrator chose {} for incident {id} ({}, process {pid}). It is now {state:?}.",
+                    match choice {
+                        Choice::Kill => "kill",
+                        Choice::Resume => "resume",
+                    },
+                    program_name(image.as_deref())
+                ),
+            )
+            .field("incident", id)
+            .field("pid", pid)
+            .field("image", &image)
+            .field("choice", choice)
+            .field("state", state),
+        );
         self.save(id);
         Ok(self.incidents.get(id).expect("checked"))
     }
@@ -292,6 +514,15 @@ where
     }
 }
 
+/// The program's file name for messages, e.g. `invoice.exe`.
+fn program_name(image: Option<&Path>) -> String {
+    image
+        .and_then(|p| p.file_name())
+        .map_or("an unidentified program".into(), |n| {
+            n.to_string_lossy().into_owned()
+        })
+}
+
 /// Where an incident stands after a response with this outcome.
 pub fn state_after(outcome: &Outcome) -> State {
     match outcome {
@@ -304,32 +535,6 @@ pub fn state_after(outcome: &Outcome) -> State {
         Outcome::ProcessGone => State::Gone,
         Outcome::Failed { .. } => State::Failed,
     }
-}
-
-/// The `service.log` line for a handled event: one for a new or escalated
-/// incident, none for an access that only joined one. Decision and outcome use
-/// the incident JSON's names; the reason is the one that decided it.
-pub fn log_line(h: &Handled, inc: &Incident) -> Option<String> {
-    let what = match h.observation {
-        Observation::New(_) => "new incident",
-        Observation::Escalate(_) => "incident escalated",
-        Observation::Merged(_) => return None,
-    };
-    let image = inc
-        .image
-        .as_ref()
-        .map_or("<unknown program>".into(), |p| p.display().to_string());
-    let outcome = h.outcome.as_ref().map_or("none", |o| state_after(o).name());
-    let reason = match inc.deciding_reason.as_str() {
-        "" => "-",
-        r => r,
-    };
-    Some(format!(
-        "{what} {}: process {} {image}; decision {}; outcome {outcome}; reason: {reason}",
-        inc.id,
-        inc.pid,
-        inc.level.name(),
-    ))
 }
 
 fn resumed_state(outcome: &Outcome) -> State {

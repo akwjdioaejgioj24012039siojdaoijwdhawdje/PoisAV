@@ -14,8 +14,9 @@ use poisav_response::{
 };
 use poisav_sensor_etw::{AccessKind, DecoyAccess};
 use poisav_service::api::{self, Context, Request, Shared};
+use poisav_service::events::{Event, MemorySink};
 use poisav_service::incidents::{Level, Observation, State};
-use poisav_service::pipeline::{log_line, next_incident_id, Choice, Pipeline, PipelineSettings};
+use poisav_service::pipeline::{next_incident_id, Choice, Pipeline, PipelineSettings};
 use poisav_trust::{
     Allowlist, Locations, SignatureSource, SignatureStatus, SignatureVerifier, TrustEngine,
 };
@@ -243,6 +244,7 @@ struct Fixture {
     quarantined: Recorder,
     pipeline: TestPipeline,
     evidence: tempfile::TempDir,
+    events: Arc<MemorySink>,
 }
 
 fn fixture(watch_only: bool, on_timeout: TimeoutAction) -> Fixture {
@@ -271,11 +273,13 @@ fn fixture(watch_only: bool, on_timeout: TimeoutAction) -> Fixture {
             watch_only,
             ask_timeout: Duration::from_secs(60),
             on_timeout,
+            autostart_cleanup: true,
         },
     )
     // The test process isn't in the fake process table.
     .with_guard(Guard::new(1, None));
     let evidence = tempfile::tempdir().unwrap();
+    let events = Arc::new(MemorySink::default());
     let pipeline = Pipeline::new(
         trust,
         responder,
@@ -287,13 +291,15 @@ fn fixture(watch_only: bool, on_timeout: TimeoutAction) -> Fixture {
             evidence_dir: Some(evidence.path().to_path_buf()),
             first_id: 1,
         },
-    );
+    )
+    .with_events(events.clone());
     Fixture {
         os,
         autostarts,
         quarantined,
         pipeline,
         evidence,
+        events,
     }
 }
 
@@ -308,6 +314,16 @@ fn access(pid: u32, decoy: usize, kind: AccessKind) -> DecoyAccess {
 }
 
 // ---------- tests ----------
+
+/// The last incident-opened (2100) event.
+fn opened_event(events: &[Event]) -> Event {
+    events
+        .iter()
+        .rev()
+        .find(|e| e.id.code() == 2100)
+        .expect("an incident_opened event")
+        .clone()
+}
 
 #[test]
 fn ransomware_writing_fifty_decoys_is_one_incident_killed_once() {
@@ -330,10 +346,11 @@ fn ransomware_writing_fifty_decoys_is_one_incident_killed_once() {
         assert_eq!(h.incident, 1);
         if i == 0 {
             assert_eq!(h.level, Level::Kill);
-            let line = log_line(&h, f.pipeline.incident(1).unwrap()).unwrap();
+            let opened = opened_event(&f.events.events());
             assert!(
-                line.contains("; decision kill; outcome killed; reason: the program is not digitally signed; it runs from a user-writable location"),
-                "{line}"
+                opened.message.contains("Decision: kill the process. Reason: the program is not digitally signed; it runs from a user-writable location"),
+                "{}",
+                opened.message
             );
         }
         // Later events arrive after the kill, like ETW events still in flight,
@@ -508,12 +525,14 @@ fn reading_then_writing_escalates_the_same_incident() {
     assert!(inc
         .deciding_reason
         .contains("started from Windows Explorer"));
-    let line = log_line(&h, inc).unwrap();
+    let opened = opened_event(&f.events.events());
+    assert_eq!(opened.fields["decision"], "warn");
     assert!(
-        line.contains(
-            "decision warn; outcome warned; reason: it was started from Windows Explorer"
-        ),
-        "{line}"
+        opened
+            .message
+            .contains("Reason: it was started from Windows Explorer"),
+        "{}",
+        opened.message
     );
     assert_eq!(f.os.suspended(3000), 0, "warned and resumed");
 
@@ -530,18 +549,21 @@ fn reading_then_writing_escalates_the_same_incident() {
         inc.deciding_reason,
         "changing, renaming or deleting a decoy is never normal"
     );
-    let line = log_line(&h, inc).unwrap();
+    let opened = opened_event(&f.events.events());
     assert!(
-        line.starts_with("incident escalated 1: process 3000"),
-        "{line}"
+        opened.message.starts_with("Incident 1 escalated:"),
+        "{}",
+        opened.message
     );
-    assert!(
-        line.ends_with("decision suspend_and_ask; outcome awaiting_user; reason: changing, renaming or deleting a decoy is never normal"),
-        "{line}"
+    assert_eq!(opened.fields["decision"], "suspend_and_ask");
+    assert_eq!(
+        opened.fields["deciding_reason"],
+        "changing, renaming or deleting a decoy is never normal"
     );
-    // An access that only joins the incident logs nothing.
-    let h = f.pipeline.handle(&access(3000, 3, AccessKind::Write));
-    assert_eq!(log_line(&h, f.pipeline.incident(1).unwrap()), None);
+    // An access that only joins the incident reports nothing.
+    let before = f.events.events().len();
+    f.pipeline.handle(&access(3000, 3, AccessKind::Write));
+    assert_eq!(f.events.events().len(), before);
 }
 
 #[test]
@@ -577,6 +599,7 @@ fn the_api_drives_the_pipeline() {
     let f = fixture(false, TimeoutAction::StaySuspended);
     f.os.add(3000, 500, EDITOR, 30);
     let os = f.os.clone();
+    let f_events = f.events.clone();
     let pipeline = Mutex::new(f.pipeline);
     pipeline
         .lock()
@@ -598,6 +621,7 @@ fn the_api_drives_the_pipeline() {
         registry: &registry,
         data_dir: Path::new(r"C:\ProgramData\PoisAV"),
         vault: &open_vault,
+        events: &*f_events,
     };
     let call = |r: Request| api::handle(&pipeline, &ctx, r).into_result();
 
@@ -661,6 +685,7 @@ fn the_api_drives_the_pipeline() {
         Ok(v) => {
             assert_eq!(v["planted"].as_array().unwrap().len(), 2);
             assert!(shared.reload.load(Ordering::SeqCst));
+            assert_eq!(f_events.codes().last(), Some(&1100));
             let verify = call(Request::DecoysVerify).unwrap();
             assert_eq!(verify.as_array().unwrap().len(), 2);
             assert!(verify
@@ -677,4 +702,90 @@ fn the_api_drives_the_pipeline() {
         count: 0,
     })
     .is_err());
+}
+
+// ---------- events ----------
+
+#[test]
+fn a_kill_reports_each_step_once_with_fixed_ids() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    f.autostarts.entries.lock().unwrap().push(AutostartEntry {
+        location: AutostartLocation::RegistryValue {
+            hive: Hive::CurrentUser,
+            wow64_32: false,
+            key: r"Software\Microsoft\Windows\CurrentVersion\Run".into(),
+            value: "invoice".into(),
+        },
+        command: format!("\"{RANSOM}\""),
+    });
+    for i in 0..50 {
+        f.pipeline.handle(&access(2000, i, AccessKind::Write));
+    }
+    // 50 accesses: access, incident opened, suspended, killed, autostart
+    // removed, quarantined. Once each.
+    assert_eq!(f.events.codes(), vec![2000, 2100, 2101, 2103, 2104, 2105]);
+    let events = f.events.events();
+    let opened = &events[1];
+    assert_eq!(opened.fields["incident"], 1);
+    assert_eq!(opened.fields["pid"], 2000);
+    assert_eq!(opened.fields["decision"], "kill");
+    assert!(opened.fields["image"]
+        .as_str()
+        .unwrap()
+        .ends_with("invoice.exe"));
+    assert!(opened.fields["decoy"]
+        .as_str()
+        .unwrap()
+        .contains("!decoy-0"));
+    assert!(opened.message.contains("invoice.exe"), "{}", opened.message);
+    assert!(opened.text().contains("reasons: "));
+    assert!(events[3].message.starts_with("Killed invoice.exe"));
+    assert_eq!(events[5].fields["ok"], true);
+}
+
+#[test]
+fn a_question_and_its_answer_are_reported() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(3000, 500, EDITOR, 30);
+    let id = f
+        .pipeline
+        .handle(&access(3000, 1, AccessKind::Write))
+        .incident;
+    assert_eq!(f.events.codes(), vec![2000, 2100, 2101, 2102]);
+    let ask = &f.events.events()[3];
+    assert!(ask.message.contains(&format!("poisav decide {id} kill")));
+    f.pipeline.decide(id, Choice::Resume).unwrap();
+    let codes = f.events.codes();
+    assert_eq!(codes.last(), Some(&2106));
+    let resolved = f.events.events().pop().unwrap();
+    assert_eq!(resolved.fields["choice"], "resume");
+    assert_eq!(resolved.fields["state"], "resumed");
+}
+
+#[test]
+fn a_timeout_is_reported() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(3000, 500, EDITOR, 30);
+    let id = f
+        .pipeline
+        .handle(&access(3000, 1, AccessKind::Write))
+        .incident;
+    let deadline = f.pipeline.incident(id).unwrap().deadline_unix_ms.unwrap();
+    f.pipeline.tick(deadline);
+    let last = f.events.events().pop().unwrap();
+    assert_eq!(last.id.code(), 2107);
+    assert_eq!(last.fields["action"], "stay_suspended");
+}
+
+#[test]
+fn watch_only_reports_what_it_would_have_done_and_nothing_else() {
+    let mut f = fixture(true, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    f.pipeline.handle(&access(2000, 1, AccessKind::Write));
+    assert_eq!(f.events.codes(), vec![2000, 2100, 4000]);
+    let would = f.events.events().pop().unwrap();
+    assert_eq!(would.fields["decision"], "kill");
+    assert!(would.message.contains("Nothing was done"));
+    assert!(would.message.contains("allowlist"));
 }

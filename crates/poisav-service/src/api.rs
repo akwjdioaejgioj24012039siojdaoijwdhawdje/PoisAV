@@ -19,8 +19,11 @@ use poisav_vault::Vault;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::config::SettingView;
+use crate::events::{Event, EventId, EventSink};
 use crate::incidents::{Incident, Level, State};
 use crate::pipeline::{Choice, Pipeline};
+use crate::policy::WatchOnlyState;
 
 /// Requests larger than this are refused.
 pub const MAX_REQUEST: usize = 64 * 1024;
@@ -141,6 +144,17 @@ pub struct Status {
     pub started_unix_ms: u64,
     /// Watch-only mode.
     pub watch_only: bool,
+    /// Why it is on or off.
+    pub watch_only_reason: String,
+    /// While the first-install trial runs: when it ends (Unix ms).
+    pub watch_only_trial_ends_unix_ms: Option<u64>,
+    /// Set when `poisav watch-only on|off` overrode it until the next restart.
+    pub watch_only_overridden: bool,
+    /// Every setting, its value and where it came from (policy, config file,
+    /// default).
+    pub settings: Vec<SettingView>,
+    /// Problems applying policy or config.
+    pub settings_warnings: Vec<String>,
     /// Whether the ETW sensor is running.
     pub sensor_running: bool,
     /// Why not, if it isn't.
@@ -219,6 +233,14 @@ pub struct Shared {
     pub lost_events: AtomicU64,
     /// Set when the decoy registry changed and the sensor should reload it.
     pub reload: AtomicBool,
+    /// Watch-only mode as policy, config and the trial decide it.
+    pub watch_only_state: Mutex<Option<WatchOnlyState>>,
+    /// Set by `poisav watch-only on|off`; wins until the service restarts.
+    pub watch_only_override: Mutex<Option<bool>>,
+    /// The effective settings.
+    pub settings: Mutex<Vec<SettingView>>,
+    /// Problems applying policy or config.
+    pub settings_warnings: Mutex<Vec<String>>,
 }
 
 /// Everything a request handler needs besides the pipeline.
@@ -231,6 +253,8 @@ pub struct Context<'a> {
     pub data_dir: &'a Path,
     /// Opens the quarantine vault.
     pub vault: &'a (dyn Fn() -> Result<Vault, String> + Sync),
+    /// Where events go.
+    pub events: &'a dyn EventSink,
 }
 
 /// Answers one request.
@@ -271,11 +295,29 @@ where
         Request::Status => {
             let p = lock()?;
             let s = ctx.shared;
+            let wo = s.watch_only_state.lock().ok().and_then(|g| g.clone());
+            let overridden = s.watch_only_override.lock().ok().and_then(|g| *g).is_some();
             let status = Status {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 pid: std::process::id(),
                 started_unix_ms: s.started_unix_ms,
                 watch_only: p.watch_only(),
+                watch_only_reason: if overridden {
+                    "set by `poisav watch-only` until the service restarts".to_string()
+                } else {
+                    wo.as_ref().map_or_else(String::new, |w| w.reason.clone())
+                },
+                watch_only_trial_ends_unix_ms: wo
+                    .as_ref()
+                    .filter(|w| w.on && !overridden)
+                    .and_then(|w| w.trial_ends_unix_ms),
+                watch_only_overridden: overridden,
+                settings: s.settings.lock().map(|g| g.clone()).unwrap_or_default(),
+                settings_warnings: s
+                    .settings_warnings
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default(),
                 sensor_running: s.sensor_running.load(Ordering::SeqCst),
                 sensor_problem: s.sensor_problem.lock().ok().and_then(|g| g.clone()),
                 decoys: s.decoys.load(Ordering::SeqCst),
@@ -313,6 +355,9 @@ where
         }
         Request::SetWatchOnly { on } => {
             lock()?.set_watch_only(on);
+            if let Ok(mut o) = ctx.shared.watch_only_override.lock() {
+                *o = Some(on);
+            }
             Ok(json!({ "watch_only": on }))
         }
         Request::QuarantineList => {
@@ -333,6 +378,22 @@ where
             match m.plant(&dir, count).map_err(|e| e.to_string())? {
                 PlantOutcome::Planted(records) => {
                     ctx.shared.reload.store(true, Ordering::SeqCst);
+                    ctx.events.write(
+                        &Event::new(
+                            EventId::DecoysPlanted,
+                            format!(
+                                "An administrator planted {} decoys in {}.",
+                                records.len(),
+                                dir.display()
+                            ),
+                        )
+                        .field("folder", &dir)
+                        .field("count", records.len())
+                        .field(
+                            "decoys",
+                            records.iter().map(|r| &r.path).collect::<Vec<_>>(),
+                        ),
+                    );
                     Ok(json!({
                         "planted": records.iter().map(|r| &r.path).collect::<Vec<_>>()
                     }))
@@ -342,8 +403,9 @@ where
         }
         Request::DecoysVerify => {
             let m = DecoyManager::open(ctx.registry).map_err(|e| e.to_string())?;
-            let entries: Vec<Value> = m
-                .verify()
+            let results = m.verify();
+            report_integrity(ctx.events, &results);
+            let entries: Vec<Value> = results
                 .into_iter()
                 .map(|e| {
                     let status = match e.status {
@@ -357,6 +419,29 @@ where
                 .collect();
             Ok(Value::Array(entries))
         }
+    }
+}
+
+/// Writes one 1101 event per decoy that is missing, changed or unreadable.
+pub fn report_integrity(events: &dyn EventSink, results: &[poisav_decoys::VerifyEntry]) {
+    for e in results {
+        let problem = match &e.status {
+            DecoyStatus::Intact => continue,
+            DecoyStatus::Missing => "is missing".to_string(),
+            DecoyStatus::Modified => "has been changed".to_string(),
+            DecoyStatus::Unreadable(why) => format!("can't be read ({why})"),
+        };
+        events.write(
+            &Event::new(
+                EventId::DecoyIntegrity,
+                format!(
+                    "The decoy {} {problem}. If no incident explains it, something changed it while PoisAV wasn't watching.",
+                    e.record.path.display()
+                ),
+            )
+            .field("decoy", &e.record.path)
+            .field("problem", problem),
+        );
     }
 }
 

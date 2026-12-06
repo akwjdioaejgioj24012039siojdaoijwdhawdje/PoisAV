@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  PoisAV Group Policy template. Copy this file to
+  %SystemRoot%\PolicyDefinitions (or the domain's Central Store) and
+  en-US\PoisAV.adml to the en-US subfolder. The settings appear under
+  Computer Configuration > Administrative Templates > PoisAV.
+  Every value is written to HKLM\SOFTWARE\Policies\PoisAV and wins over
+  config.toml. See docs/policy.md.
+-->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   revision="1.0" schemaVersion="1.0"
+                   xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="poisav" namespace="PoisAV.Policies.PoisAV" />
+    <using prefix="windows" namespace="Microsoft.Policies.Windows" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_PoisAV_0_1" displayName="$(string.SUPPORTED_PoisAV_0_1)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="PoisAV" displayName="$(string.PoisAV)" />
+  </categories>
+  <policies>
+    <policy name="WatchOnly" class="Machine" displayName="$(string.WatchOnly)"
+            explainText="$(string.WatchOnly_Help)" key="SOFTWARE\Policies\PoisAV"
+            valueName="WatchOnly">
+      <parentCategory ref="PoisAV" />
+      <supportedOn ref="SUPPORTED_PoisAV_0_1" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="WatchOnlyDays" class="Machine" displayName="$(string.WatchOnlyDays)"
+            explainText="$(string.WatchOnlyDays_Help)" key="SOFTWARE\Policies\PoisAV"
+            presentation="$(presentation.WatchOnlyDays)">
+      <parentCategory ref="PoisAV" />
+      <supportedOn ref="SUPPORTED_PoisAV_0_1" />
+      <elements>
+        <decimal id="WatchOnlyDays_Value" valueName="WatchOnlyDays" minValue="0" maxValue="365" required="true" />
+      </elements>
+    </policy>
+    <policy name="DecoyFolders" class="Machine" displayName="$(string.DecoyFolders)"
+            explainText="$(string.DecoyFolders_Help)" key="SOFTWARE\Policies\PoisAV"
+            presentation="$(presentation.DecoyFolders)">
+      <parentCategory ref="PoisAV" />
+      <supportedOn ref="SUPPORTED_PoisAV_0_1" />
+      <elements>
+        <multiText id="DecoyFolders_Value" valueName="DecoyFolders" required="true" />
+      </elements>
+    </policy>
+    <policy name="ExtraAllowlist" class="Machine" displayName="$(string.ExtraAllowlist)"
+            explainText="$(string.ExtraAllowlist_Help)" key="SOFTWARE\Policies\PoisAV"
+            presentation="$(presentation.ExtraAllowlist)">
+      <parentCategory ref="PoisAV" />
+      <supportedOn ref="SUPPORTED_PoisAV_0_1" />
+      <elements>
+        <text id="ExtraAllowlist_Value" valueName="ExtraAllowlist" required="true" expandable="true" maxLength="260" />
+      </elements>
+    </policy>
+    <policy name="DisableAutostartCleanup" class="Machine" displayName="$(string.DisableAutostartCleanup)"
+            explainText="$(string.DisableAutostartCleanup_Help)" key="SOFTWARE\Policies\PoisAV"
+            valueName="DisableAutostartCleanup">
+      <parentCategory ref="PoisAV" />
+      <supportedOn ref="SUPPORTED_PoisAV_0_1" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="LogRetentionDays" class="Machine" displayName="$(string.LogRetentionDays)"
+            explainText="$(string.LogRetentionDays_Help)" key="SOFTWARE\Policies\PoisAV"
+            presentation="$(presentation.LogRetentionDays)">
+      <parentCategory ref="PoisAV" />
+      <supportedOn ref="SUPPORTED_PoisAV_0_1" />
+      <elements>
+        <decimal id="LogRetentionDays_Value" valueName="LogRetentionDays" minValue="1" maxValue="3650" required="true" />
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>
