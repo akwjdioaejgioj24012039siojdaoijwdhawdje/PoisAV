@@ -111,18 +111,35 @@ fn same(a: &Path, b: &Path) -> bool {
     n(a) == n(b)
 }
 
+/// The decoy list `uninstall --purge` may delete files from: only one inside the
+/// data folder, and only when that folder's config could be trusted (see
+/// `poisav_service::acl::config_trust_problem`). A list anywhere else could have
+/// been written by anyone, naming any file.
+pub fn purge_registry<'a>(
+    config_trusted: bool,
+    registry: &'a Path,
+    data_dir: &Path,
+) -> Option<&'a Path> {
+    let inside = std::path::absolute(registry)
+        .ok()
+        .zip(std::path::absolute(data_dir).ok())
+        .is_some_and(|(r, d)| r.starts_with(d));
+    (config_trusted && inside).then_some(registry)
+}
+
 /// Removes PoisAV's data: first the decoys listed in `registry` whose
-/// contents are unchanged, then everything in `data_dir` except `vault_dir`
+/// contents are unchanged (none if `registry` is `None`, because the list
+/// can't be trusted), then everything in `data_dir` except `vault_dir`
 /// (unless `remove_vault`). The data folder itself goes once it is empty.
 /// It never stops at the first problem: everything it can remove, it does.
 pub fn purge(
     data_dir: &Path,
-    registry: &Path,
+    registry: Option<&Path>,
     vault_dir: &Path,
     remove_vault: bool,
 ) -> PurgeReport {
     let mut report = PurgeReport::default();
-    if registry.exists() {
+    if let Some(registry) = registry.filter(|r| r.exists()) {
         match DecoyManager::open(registry).and_then(|mut m| m.remove_all()) {
             Ok(r) => {
                 report.decoys_removed = r.removed;
@@ -264,7 +281,7 @@ mod tests {
     fn purge_keeps_the_vault_and_changed_decoys() {
         let (_root, data, docs, registry, decoys) = setup();
         std::fs::write(&decoys[0], "someone saved real data here").unwrap();
-        let r = purge(&data, &registry, &data.join("Quarantine"), false);
+        let r = purge(&data, Some(&registry), &data.join("Quarantine"), false);
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         assert_eq!(r.decoys_removed.len(), 2);
         assert_eq!(r.decoys_kept, vec![decoys[0].clone()]);
@@ -284,7 +301,7 @@ mod tests {
     #[test]
     fn purge_with_remove_vault_removes_the_data_folder() {
         let (_root, data, docs, registry, _decoys) = setup();
-        let r = purge(&data, &registry, &data.join("Quarantine"), true);
+        let r = purge(&data, Some(&registry), &data.join("Quarantine"), true);
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         assert!(!data.exists());
         assert_eq!(
@@ -295,12 +312,37 @@ mod tests {
     }
 
     #[test]
+    fn the_decoy_list_is_used_only_from_a_trusted_data_folder() {
+        let data = Path::new("C:/ProgramData/PoisAV");
+        let inside = Path::new("C:/ProgramData/PoisAV/decoys.json");
+        let outside = Path::new("D:/Shared/decoys.json");
+        assert_eq!(purge_registry(true, inside, data), Some(inside));
+        assert_eq!(purge_registry(false, inside, data), None);
+        assert_eq!(purge_registry(true, outside, data), None);
+    }
+
+    #[test]
+    fn purge_without_a_trusted_decoy_list_leaves_decoys_alone() {
+        let (_root, data, _docs, _registry, decoys) = setup();
+        let r = purge(&data, None, &data.join("Quarantine"), false);
+        assert!(r.decoys_removed.is_empty());
+        assert!(
+            decoys.iter().all(|d| d.exists()),
+            "nothing outside is deleted"
+        );
+        assert!(
+            !data.join("Logs").exists(),
+            "the data folder is still purged"
+        );
+    }
+
+    #[test]
     fn purge_of_a_missing_folder_does_nothing() {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("none");
         let r = purge(
             &data,
-            &data.join("decoys.json"),
+            Some(&data.join("decoys.json")),
             &data.join("Quarantine"),
             false,
         );
