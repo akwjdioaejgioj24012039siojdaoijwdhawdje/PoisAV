@@ -93,8 +93,24 @@ pub struct Facts {
 pub struct Verdict {
     /// What to do.
     pub decision: Decision,
-    /// Why, in plain words.
+    /// Why, in plain words: every fact considered, in order.
     pub reasons: Vec<String>,
+    /// The reason that decided it, out of `reasons` (several joined with "; "
+    /// when more than one fact made a program untrustworthy). This is the one to
+    /// show when there is room for only one.
+    pub deciding_reason: String,
+}
+
+impl Verdict {
+    /// A verdict whose last reason is the deciding one.
+    fn from_last(decision: Decision, reasons: Vec<String>) -> Verdict {
+        let deciding_reason = reasons.last().cloned().unwrap_or_default();
+        Verdict {
+            decision,
+            reasons,
+            deciding_reason,
+        }
+    }
 }
 
 /// Applies the decision table.
@@ -111,10 +127,7 @@ pub fn decide(f: &Facts) -> Verdict {
             f.pid.unwrap_or_default(),
             f.access
         ));
-        return Verdict {
-            decision: Decision::Warn,
-            reasons,
-        };
+        return Verdict::from_last(Decision::Warn, reasons);
     }
 
     let (Some(image), Some(signature), Some(location)) = (&f.image, &f.signature, &f.location)
@@ -123,10 +136,7 @@ pub fn decide(f: &Facts) -> Verdict {
             "an unidentified program {} the decoy: its executable could not be found (it may have exited, or be protected)",
             f.access
         ));
-        return Verdict {
-            decision: Decision::SuspendAndAsk,
-            reasons,
-        };
+        return Verdict::from_last(Decision::SuspendAndAsk, reasons);
     };
 
     if let Some(rule) = &f.allow_rule {
@@ -134,21 +144,19 @@ pub fn decide(f: &Facts) -> Verdict {
             "{} matches allowlist rule \"{rule}\" (right signer and right location)",
             image.display()
         ));
-        return Verdict {
-            decision: Decision::Ignore,
-            reasons,
-        };
+        return Verdict::from_last(Decision::Ignore, reasons);
     }
 
-    // Facts that make the program untrustworthy on their own.
-    let mut untrusted = false;
+    // Facts that make the program untrustworthy on their own (their places in
+    // `reasons`).
+    let mut untrusted = Vec::new();
     match signature {
         SignatureStatus::Unsigned => {
-            untrusted = true;
+            untrusted.push(reasons.len());
             reasons.push("the program is not digitally signed".into());
         }
         SignatureStatus::Invalid { reason } => {
-            untrusted = true;
+            untrusted.push(reasons.len());
             reasons.push(format!("the program's signature is not valid: {reason}"));
         }
         SignatureStatus::Signed {
@@ -165,7 +173,7 @@ pub fn decide(f: &Facts) -> Verdict {
     }
     match location {
         LocationClass::UserWritable { reason } => {
-            untrusted = true;
+            untrusted.push(reasons.len());
             reasons.push(format!("it runs from a user-writable location: {reason}"));
         }
         LocationClass::Protected { root } => {
@@ -174,9 +182,19 @@ pub fn decide(f: &Facts) -> Verdict {
     }
     reasons.push(format!("it {} a decoy file", f.access));
 
-    let decision = if untrusted {
-        Decision::Kill
-    } else if f.access.is_destructive() {
+    if !untrusted.is_empty() {
+        let deciding_reason = untrusted
+            .iter()
+            .map(|&i| reasons[i].as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Verdict {
+            decision: Decision::Kill,
+            reasons,
+            deciding_reason,
+        };
+    }
+    let decision = if f.access.is_destructive() {
         reasons.push("changing, renaming or deleting a decoy is never normal".into());
         Decision::SuspendAndAsk
     } else if f.parent_is_explorer {
@@ -189,7 +207,7 @@ pub fn decide(f: &Facts) -> Verdict {
         reasons.push("it is signed and installed, but not on the allowlist".into());
         Decision::SuspendAndAsk
     };
-    Verdict { decision, reasons }
+    Verdict::from_last(decision, reasons)
 }
 
 #[cfg(test)]
@@ -348,6 +366,86 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn deciding(f: &Facts) -> String {
+        let v = decide(f);
+        assert!(
+            v.reasons
+                .iter()
+                .any(|r| v.deciding_reason.contains(r.as_str())),
+            "the deciding reason comes from the reasons: {v:?}"
+        );
+        v.deciding_reason
+    }
+
+    #[test]
+    fn deciding_reason_for_each_row() {
+        // Kernel.
+        let mut f = facts(signed(), protected(), Access::Read);
+        f.pid = Some(4);
+        assert!(deciding(&f).contains("kernel"));
+
+        // Unidentified program.
+        let mut f = facts(signed(), protected(), Access::Read);
+        f.image = None;
+        assert!(deciding(&f).contains("unidentified program"));
+
+        // Allowlisted.
+        let mut f = facts(signed(), protected(), Access::Read);
+        f.allow_rule = Some("Backup tool".into());
+        assert!(deciding(&f).contains("allowlist rule \"Backup tool\""));
+
+        // Kill: the untrusted facts, never the signature.
+        assert_eq!(
+            deciding(&facts(SignatureStatus::Unsigned, protected(), Access::Read)),
+            "the program is not digitally signed"
+        );
+        let invalid = SignatureStatus::Invalid {
+            reason: "revoked".into(),
+        };
+        assert_eq!(
+            deciding(&facts(invalid, protected(), Access::Read)),
+            "the program's signature is not valid: revoked"
+        );
+        assert_eq!(
+            deciding(&facts(signed(), writable(), Access::Read)),
+            "it runs from a user-writable location: in the Downloads folder"
+        );
+        assert_eq!(
+            deciding(&facts(SignatureStatus::Unsigned, writable(), Access::Read)),
+            "the program is not digitally signed; it runs from a user-writable location: in the Downloads folder"
+        );
+
+        // Signed and protected, destructive.
+        assert_eq!(
+            deciding(&facts(signed(), protected(), Access::Write)),
+            "changing, renaming or deleting a decoy is never normal"
+        );
+
+        // Started from Explorer.
+        let mut f = facts(signed(), protected(), Access::Read);
+        f.parent_is_explorer = true;
+        assert!(deciding(&f).contains("started from Windows Explorer"));
+
+        // Signed, protected, not allowlisted.
+        assert_eq!(
+            deciding(&facts(signed(), protected(), Access::Read)),
+            "it is signed and installed, but not on the allowlist"
+        );
+    }
+
+    #[test]
+    fn a_signed_copy_in_a_user_folder_is_not_explained_by_its_signature() {
+        let ms = SignatureStatus::Signed {
+            signer: "Microsoft Windows".into(),
+            source: SignatureSource::Catalog,
+            revocation_unchecked: false,
+        };
+        let v = decide(&facts(ms, writable(), Access::Read));
+        assert!(v.reasons[0].contains("signed by"), "{:?}", v.reasons);
+        assert!(v.deciding_reason.contains("user-writable"));
+        assert!(!v.deciding_reason.contains("signed"));
     }
 
     #[test]

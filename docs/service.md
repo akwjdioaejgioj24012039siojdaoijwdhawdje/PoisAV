@@ -16,7 +16,7 @@ ETW sensor ──DecoyAccess──▶ trust engine ──decision──▶ incid
 For each `DecoyAccess { pid, path, kind, timestamp }` from the sensor, `Pipeline::handle`:
 
 1. Looks up the process: image path, start time (FILETIME) and parent image. The parent counts only if it started before the child, so a reused parent id isn't trusted.
-2. Asks the trust engine (`TrustEngine::evaluate`) for a decision and reasons. The sensor's `AccessKind` maps one-to-one to the trust engine's `Access`.
+2. Asks the trust engine (`TrustEngine::evaluate`) for a decision, its reasons and the one reason that decided it. The sensor's `AccessKind` maps one-to-one to the trust engine's `Access`.
 3. Hands the result to the incident log. If it opens a new incident or escalates one, the responder runs with that decision. It suspends, captures evidence, and then resumes, waits or kills. A kill removes the program's autostarts and quarantines it in the vault. If the access merely joins an incident, nothing more happens.
 
 The pipeline is generic over `ProcessOps`, `AutostartStore`, `Quarantine` and `SignatureVerifier`. The service plugs in `WindowsOps`, `WindowsAutostarts`, the DPAPI machine-scope vault and `WindowsVerifier`. Tests plug in fakes.
@@ -82,11 +82,11 @@ An incident's state is one of:
 - **Name / display name:** `PoisAV` / `PoisAV`.
 - **Account:** LocalSystem. ETW kernel tracing, suspending and killing other users' and elevated processes, editing HKLM autostarts, and machine-scope DPAPI all need it. A service account with fewer rights couldn't stop ransomware running as an administrator.
 - **Start:** automatic, delayed (starts shortly after boot, so it doesn't slow logon).
-- **Recovery:** restart after 5 s, 30 s, then every 60 s; the failure count resets after a day. "Failure actions on non-crash failures" is on, so an exit with an error also restarts it.
+- **Recovery:** restart after 5 s, 30 s, then every 60 s; the failure count resets after a day. "Failure actions on non-crash failures" is on, so an exit with an error also restarts it. Setting restart actions needs the start right on the service as well as the change-config right, so `install` asks for both. If a step after creating the service fails, the message names the step and the Windows error; it doesn't suggest elevation, because creating the service already needed it.
 - **Start-up:** load the config; lock down and take ownership of the data folder; open the vault (on failure, log and quarantine nothing); build the pipeline; start the pipe API; load the decoy registry and start the ETW sensor.
 - **Loop:** wait up to 0.5 s for events, take up to 1024 at once, handle them, apply timeouts, write changed incidents, record ETW losses. If the sensor can't start (no decoys yet, ETW failure), the API still runs and the sensor is retried every 30 s. After `decoys plant --service` it restarts immediately with the new decoys.
 - **Stop / shutdown:** both set a flag. The loop exits, the ETW session is stopped (so no orphaned kernel trace session is left), and the pipe server stops.
-- **Log:** `%ProgramData%\PoisAV\Logs\service.log`, one line per event: start, stop, sensor state, each *new* or *escalated* incident (not every access), timeouts and warnings.
+- **Log:** `%ProgramData%\PoisAV\Logs\service.log`, one line per event: start, stop, sensor state, each *new* or *escalated* incident (not every access), timeouts and warnings. An incident line reads like `new incident 3: process 4242 C:\Users\u\AppData\Local\Temp\cmd.exe; decision kill; outcome killed; reason: it runs from a user-writable location: in the Temp folder`. Decision and outcome use the names from the incident JSON (`kill`, `suspend_and_ask`; `killed`, `awaiting_user`, `warned`, ...). The reason is the one that decided it, not the first one considered (for a signed program that is always the signature). An escalation brings its own deciding reason. `poisav incidents` shows the same reason; `poisav evidence` has the full list.
 
 `poisav-service --console [--config PATH]` runs exactly the same `run()` in the foreground, logging to the console too, until Ctrl+C. It still needs an elevated prompt (ETW).
 
@@ -167,7 +167,7 @@ The PoisAV service is not installed.
 ## Tests
 
 - **Config (4):** defaults; every key; typos, wrong types, `on_timeout = "kill"` and `max_incidents = 0` rejected; missing file means defaults, and a broken file names itself.
-- **Dedup (10):** 50 decoys from one process make one incident with one response; repeated decoys count once; listing capped while counting goes on; different processes and reused ids stay apart; window runs from the last access; escalation happens once and never downgrades; late events from a killed process join it; nothing escalates after a kill; eviction keeps pending incidents; level ordering and JSON names.
+- **Dedup (11):** 50 decoys from one process make one incident with one response; repeated decoys count once; listing capped while counting goes on; different processes and reused ids stay apart; window runs from the last access; escalation happens once and never downgrades; late events from a killed process join it; nothing escalates after a kill; eviction keeps pending incidents; level ordering and JSON names; the plain names used in the log match the JSON.
 - **Pipeline with fakes (12):** real decision table and response engine, fake processes, signatures, autostarts and quarantine:
   - an unsigned program in Downloads writing 50 decoys gives one incident and is killed once: its child too, its parent Explorer untouched, its Run entry removed, quarantined once with a reason naming the process;
   - incidents are written as JSON, and ids continue after a restart;
@@ -175,7 +175,7 @@ The PoisAV service is not installed.
   - an admin chooses kill (protected location: killed but not quarantined);
   - deciding after exit fails cleanly, and a reused pid is never killed by an old decision;
   - timeout: stays frozen by default, or resumes when configured;
-  - read then write escalates the same incident;
+  - read then write escalates the same incident, and the incident's reason and log line change to the write;
   - watch-only acts on nothing, then switching it off acts;
   - an already exited process is recorded as `gone`;
   - the API on top: status, incidents, evidence, decide, watch-only, quarantine list and restore against a real vault in a temp folder, plant and verify decoys.
@@ -188,7 +188,7 @@ The PoisAV service is not installed.
   - the **service DACL refuses a non-elevated user** (and admits an elevated admin);
   - hardening a temp folder leaves only SY and BA on it and on files already inside, and a non-elevated user can no longer read them;
   - only an admin can hand a folder to Administrators.
-- **SCM (3):** registration is LocalSystem, auto start, own process; recovery restarts and never reboots; querying needs no elevation. **Install, start, stop and uninstall are not run by the tests.**
+- **SCM (5):** registration is LocalSystem, auto start, own process; recovery restarts and never reboots; install asks for the start right that restart actions need; a failed step after creating the service doesn't blame elevation; querying needs no elevation. **Install, start, stop and uninstall are not run by the tests.**
 - **Smaller unit tests (8):** the pipe and data-folder DACL strings parse and admit only SYSTEM and Administrators, the admin-only check rejects anything else, dates in the log, and `poisav-service` argument parsing.
 - **CLI:** parsing of every new command, the sample config equals the defaults, and install refuses without elevation.
 
