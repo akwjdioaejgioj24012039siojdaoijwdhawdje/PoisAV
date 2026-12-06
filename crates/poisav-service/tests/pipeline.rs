@@ -14,7 +14,7 @@ use poisav_response::{
 };
 use poisav_sensor_etw::{AccessKind, DecoyAccess};
 use poisav_service::api::{self, Context, Request, Shared};
-use poisav_service::events::MemorySink;
+use poisav_service::events::{Event, MemorySink};
 use poisav_service::incidents::{Level, Observation, State};
 use poisav_service::pipeline::{next_incident_id, Choice, Pipeline, PipelineSettings};
 use poisav_trust::{
@@ -315,6 +315,16 @@ fn access(pid: u32, decoy: usize, kind: AccessKind) -> DecoyAccess {
 
 // ---------- tests ----------
 
+/// The last incident-opened (2100) event.
+fn opened_event(events: &[Event]) -> Event {
+    events
+        .iter()
+        .rev()
+        .find(|e| e.id.code() == 2100)
+        .expect("an incident_opened event")
+        .clone()
+}
+
 #[test]
 fn ransomware_writing_fifty_decoys_is_one_incident_killed_once() {
     let mut f = fixture(false, TimeoutAction::StaySuspended);
@@ -336,6 +346,12 @@ fn ransomware_writing_fifty_decoys_is_one_incident_killed_once() {
         assert_eq!(h.incident, 1);
         if i == 0 {
             assert_eq!(h.level, Level::Kill);
+            let opened = opened_event(&f.events.events());
+            assert!(
+                opened.message.contains("Decision: kill the process. Reason: the program is not digitally signed; it runs from a user-writable location"),
+                "{}",
+                opened.message
+            );
         }
         // Later events arrive after the kill, like ETW events still in flight,
         // when the process can no longer be identified. They join incident 1.
@@ -504,7 +520,20 @@ fn reading_then_writing_escalates_the_same_incident() {
     f.os.add(3000, 1000, EDITOR, 30);
     let h = f.pipeline.handle(&access(3000, 1, AccessKind::Read));
     assert_eq!(h.level, Level::Warn);
-    assert_eq!(f.pipeline.incident(1).unwrap().state, State::Warned);
+    let inc = f.pipeline.incident(1).unwrap();
+    assert_eq!(inc.state, State::Warned);
+    assert!(inc
+        .deciding_reason
+        .contains("started from Windows Explorer"));
+    let opened = opened_event(&f.events.events());
+    assert_eq!(opened.fields["decision"], "warn");
+    assert!(
+        opened
+            .message
+            .contains("Reason: it was started from Windows Explorer"),
+        "{}",
+        opened.message
+    );
     assert_eq!(f.os.suspended(3000), 0, "warned and resumed");
 
     let h = f.pipeline.handle(&access(3000, 2, AccessKind::Write));
@@ -513,6 +542,28 @@ fn reading_then_writing_escalates_the_same_incident() {
     assert_eq!(inc.state, State::AwaitingUser);
     assert_eq!(inc.reports.len(), 2);
     assert_eq!(f.os.suspended(3000), 1);
+    // The escalation brings its own deciding reason, not the signature (which
+    // is the first reason for any signed program).
+    assert!(inc.reasons[0].contains("signed by"), "{:?}", inc.reasons);
+    assert_eq!(
+        inc.deciding_reason,
+        "changing, renaming or deleting a decoy is never normal"
+    );
+    let opened = opened_event(&f.events.events());
+    assert!(
+        opened.message.starts_with("Incident 1 escalated:"),
+        "{}",
+        opened.message
+    );
+    assert_eq!(opened.fields["decision"], "suspend_and_ask");
+    assert_eq!(
+        opened.fields["deciding_reason"],
+        "changing, renaming or deleting a decoy is never normal"
+    );
+    // An access that only joins the incident reports nothing.
+    let before = f.events.events().len();
+    f.pipeline.handle(&access(3000, 3, AccessKind::Write));
+    assert_eq!(f.events.events().len(), before);
 }
 
 #[test]
@@ -584,6 +635,10 @@ fn the_api_drives_the_pipeline() {
     assert_eq!(list[0]["id"], 1);
     assert_eq!(list[0]["state"], "awaiting_user");
     assert_eq!(list[0]["level"], "suspend_and_ask");
+    assert_eq!(
+        list[0]["reason"],
+        "changing, renaming or deleting a decoy is never normal"
+    );
 
     let full = call(Request::Evidence { id: 1 }).unwrap();
     assert_eq!(full["reports"][0]["evidence"]["pid"], 3000);

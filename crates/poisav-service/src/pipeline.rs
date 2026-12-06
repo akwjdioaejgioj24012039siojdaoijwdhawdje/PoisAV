@@ -128,6 +128,7 @@ where
             kind: access.to_string(),
             level,
             reasons: &verdict.reasons,
+            deciding_reason: &verdict.deciding_reason,
             at: unix_ms(event.timestamp),
         });
         let id = observation.id();
@@ -158,10 +159,14 @@ where
                     &Event::new(
                         EventId::IncidentOpened,
                         format!(
-                            "Incident {id} {}: {program} (process {}) {access} a decoy. Decision: {}.",
+                            "Incident {id} {}: {program} (process {}) {access} a decoy. Decision: {}.{}",
                             if escalated { "escalated" } else { "opened" },
                             event.pid,
-                            poisav_trust::Decision::from(level)
+                            poisav_trust::Decision::from(level),
+                            match inc.deciding_reason.as_str() {
+                                "" => String::new(),
+                                r => format!(" Reason: {r}."),
+                            }
                         ),
                     )
                     .field("incident", id)
@@ -171,6 +176,7 @@ where
                     .field("decision", level)
                     .field("escalated", escalated)
                     .field("accesses", inc.accesses)
+                    .field("deciding_reason", &inc.deciding_reason)
                     .field("reasons", &inc.reasons),
                 );
             }
@@ -316,16 +322,7 @@ where
         let Some(inc) = self.incidents.get_mut(id) else {
             return;
         };
-        inc.state = match &report.outcome {
-            Outcome::Ignored => State::Logged,
-            Outcome::WatchOnly => State::WatchOnly,
-            Outcome::Resumed => State::Warned,
-            Outcome::AwaitingUser => State::AwaitingUser,
-            Outcome::Killed => State::Killed,
-            Outcome::Refused { .. } => State::Refused,
-            Outcome::ProcessGone => State::Gone,
-            Outcome::Failed { .. } => State::Failed,
-        };
+        inc.state = state_after(&report.outcome);
         inc.deadline_unix_ms = (inc.state == State::AwaitingUser).then(|| now + timeout);
         inc.reports.push(report);
     }
@@ -524,6 +521,20 @@ fn program_name(image: Option<&Path>) -> String {
         .map_or("an unidentified program".into(), |n| {
             n.to_string_lossy().into_owned()
         })
+}
+
+/// Where an incident stands after a response with this outcome.
+pub fn state_after(outcome: &Outcome) -> State {
+    match outcome {
+        Outcome::Ignored => State::Logged,
+        Outcome::WatchOnly => State::WatchOnly,
+        Outcome::Resumed => State::Warned,
+        Outcome::AwaitingUser => State::AwaitingUser,
+        Outcome::Killed => State::Killed,
+        Outcome::Refused { .. } => State::Refused,
+        Outcome::ProcessGone => State::Gone,
+        Outcome::Failed { .. } => State::Failed,
+    }
 }
 
 fn resumed_state(outcome: &Outcome) -> State {

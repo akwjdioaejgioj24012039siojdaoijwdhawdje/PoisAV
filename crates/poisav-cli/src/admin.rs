@@ -169,8 +169,8 @@ pub fn incidents(pipe: &str, all: bool, json: bool) -> Result<ExitCode, String> 
         println!(
             "{:>4}  {:<20} {:<16} {:>7}  {:>8}  {:<24} {}",
             i.id,
-            format!("{:?}", i.state),
-            format!("{:?}", i.level),
+            i.state.name(),
+            i.level.name(),
             i.pid,
             format!("{}/{}", i.distinct_decoys, i.accesses),
             when(i.first_seen_unix_ms),
