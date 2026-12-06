@@ -42,3 +42,22 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           grep 'E2E METRIC' e2e.log >> "$GITHUB_STEP_SUMMARY" || echo 'no metrics (the tests did not get that far)' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # Builds the MSI so installer changes are checked on every pull request.
+  # The MSI is kept as a run artifact; releases are built by release.yml.
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install WiX
+        run: |
+          dotnet tool install --global wix --version 6.0.2
+          wix extension add --global WixToolset.Util.wixext/6.0.2
+      - name: Build (release)
+        run: cargo build --release -p poisav-cli -p poisav-service
+      - name: Build the MSI
+        run: ./packaging/build-msi.ps1 -NoBuild
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msi
+          path: target/release/PoisAV-*.msi
