@@ -60,17 +60,20 @@ fn require_admin() {
     );
 }
 
-/// `target/<profile>/poisav-simulator.exe`, next to this test's `deps` folder.
+/// `target/<profile>/poisav-simulator.exe`: the nearest one in a folder above
+/// this test (newer Cargo puts tests deeper, under `build/`).
 fn built_simulator() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    let profile_dir = exe.parent().and_then(Path::parent).unwrap();
-    let sim = profile_dir.join("poisav-simulator.exe");
-    assert!(
-        sim.exists(),
-        "{} not found: run `cargo build -p poisav-simulator` with the same profile (--release or not) first",
-        sim.display()
-    );
-    sim
+    exe.ancestors()
+        .skip(1)
+        .map(|d| d.join("poisav-simulator.exe"))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| {
+            panic!(
+                "poisav-simulator.exe not found above {}: run `cargo build -p poisav-simulator` with the same profile (--release or not) first",
+                exe.display()
+            )
+        })
 }
 
 /// A running pipeline in a temporary data folder, with a marked test
