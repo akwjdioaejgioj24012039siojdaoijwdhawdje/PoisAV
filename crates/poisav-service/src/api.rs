@@ -196,7 +196,7 @@ pub struct IncidentSummary {
     pub state: State,
     /// When a pending question times out.
     pub deadline_unix_ms: Option<u64>,
-    /// First reason given.
+    /// The reason that decided it.
     pub reason: Option<String>,
 }
 
@@ -213,7 +213,7 @@ impl From<&Incident> for IncidentSummary {
             level: i.level,
             state: i.state,
             deadline_unix_ms: i.deadline_unix_ms,
-            reason: i.reasons.first().cloned(),
+            reason: (!i.deciding_reason.is_empty()).then(|| i.deciding_reason.clone()),
         }
     }
 }

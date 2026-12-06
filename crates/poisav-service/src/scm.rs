@@ -41,6 +41,19 @@ fn explain(e: windows_service::Error, what: &str) -> String {
     }
 }
 
+/// For a step after the service was created. Creating it already needed
+/// administrator rights, so "access denied" here is not about elevation: say
+/// which step failed and what Windows answered.
+fn step_failed(e: windows_service::Error, what: &str) -> String {
+    match &e {
+        windows_service::Error::Winapi(io) => match io.raw_os_error() {
+            Some(code) => format!("{what} failed: Windows error {code}: {io}"),
+            None => format!("{what} failed: {io}"),
+        },
+        _ => format!("{what} failed: {e}"),
+    }
+}
+
 /// The message shown when a command needs elevation and doesn't have it.
 pub const NOT_ELEVATED: &str = "This needs administrator rights. Open an elevated prompt (right-click the terminal, \"Run as administrator\") and run it again.";
 
@@ -77,6 +90,13 @@ pub fn failure_actions() -> ServiceFailureActions {
     }
 }
 
+/// The rights `install` asks for on the new service's handle. Setting restart
+/// recovery actions (`SC_ACTION_RESTART`) needs `SERVICE_START` as well as
+/// `SERVICE_CHANGE_CONFIG`; without it Windows refuses with "access denied".
+pub fn install_access() -> ServiceAccess {
+    ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::QUERY_STATUS
+}
+
 /// Registers the service: LocalSystem, automatic (delayed) start, restart on
 /// failure. Doesn't start it.
 pub fn install(executable: &Path) -> Result<(), String> {
@@ -86,23 +106,20 @@ pub fn install(executable: &Path) -> Result<(), String> {
     )
     .map_err(|e| explain(e, "connecting to the Service Control Manager"))?;
     let service = manager
-        .create_service(
-            &service_info(executable),
-            ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_STATUS,
-        )
+        .create_service(&service_info(executable), install_access())
         .map_err(|e| explain(e, "installing the service"))?;
     service
         .set_description(SERVICE_DESCRIPTION)
-        .map_err(|e| explain(e, "setting the description"))?;
+        .map_err(|e| step_failed(e, "setting the description"))?;
     service
         .set_delayed_auto_start(true)
-        .map_err(|e| explain(e, "setting delayed start"))?;
+        .map_err(|e| step_failed(e, "setting delayed start"))?;
     service
         .update_failure_actions(failure_actions())
-        .map_err(|e| explain(e, "setting recovery actions"))?;
+        .map_err(|e| step_failed(e, "setting recovery actions"))?;
     service
         .set_failure_actions_on_non_crash_failures(true)
-        .map_err(|e| explain(e, "setting recovery actions"))?;
+        .map_err(|e| step_failed(e, "setting recovery actions for non-crash failures"))?;
     Ok(())
 }
 
@@ -223,6 +240,35 @@ mod tests {
             a.reset_period,
             ServiceFailureResetPeriod::After(Duration::from_secs(86_400))
         );
+    }
+
+    #[test]
+    fn install_asks_for_the_rights_its_steps_need() {
+        let access = install_access();
+        // Restart recovery actions need START as well as CHANGE_CONFIG.
+        assert!(access.contains(ServiceAccess::CHANGE_CONFIG | ServiceAccess::START));
+        assert!(access.contains(ServiceAccess::QUERY_STATUS));
+        assert!(failure_actions()
+            .actions
+            .unwrap()
+            .iter()
+            .any(|a| a.action_type == ServiceActionType::Restart));
+    }
+
+    #[test]
+    fn a_failed_step_after_creating_does_not_blame_elevation() {
+        let denied =
+            windows_service::Error::Winapi(std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED));
+        let msg = step_failed(denied, "setting recovery actions");
+        assert!(
+            msg.starts_with("setting recovery actions failed: Windows error 5"),
+            "{msg}"
+        );
+        assert!(!msg.contains("elevated"), "{msg}");
+        // Connecting and creating still give the elevation hint.
+        let denied =
+            windows_service::Error::Winapi(std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED));
+        assert!(explain(denied, "installing the service").contains("elevated"));
     }
 
     #[test]
