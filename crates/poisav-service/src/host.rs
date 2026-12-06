@@ -26,7 +26,6 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 
 use crate::api::{self, Context, Shared};
 use crate::config::Config;
-use crate::incidents::Observation;
 use crate::pipe::{PipeServer, SERVICE_PIPE_SDDL};
 use crate::pipeline::{next_incident_id, now_ms, Pipeline, PipelineSettings};
 use crate::{format_utc, SERVICE_NAME};
@@ -192,24 +191,7 @@ fn stop_sensor(running: Option<Running>, shared: &Shared, log: &Logger) {
 }
 
 fn describe(h: &crate::pipeline::Handled, pipeline: &WindowsPipeline) -> Option<String> {
-    let inc = pipeline.incident(h.incident)?;
-    let what = match h.observation {
-        Observation::New(_) => "new incident",
-        Observation::Escalate(_) => "incident escalated",
-        Observation::Merged(_) => return None,
-    };
-    let image = inc
-        .image
-        .as_ref()
-        .map_or("<unknown program>".into(), |p| p.display().to_string());
-    Some(format!(
-        "{what} {}: process {} {image}; decision {:?}; outcome {:?}; reason: {}",
-        inc.id,
-        inc.pid,
-        inc.level,
-        h.outcome,
-        inc.reasons.first().map_or("-", String::as_str)
-    ))
+    crate::pipeline::log_line(h, pipeline.incident(h.incident)?)
 }
 
 /// Runs everything until `stop` is set: hardens the data folder, builds the

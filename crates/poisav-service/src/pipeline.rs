@@ -119,6 +119,7 @@ where
             kind: access.to_string(),
             level,
             reasons: &verdict.reasons,
+            deciding_reason: &verdict.deciding_reason,
             at: unix_ms(event.timestamp),
         });
         let id = observation.id();
@@ -145,16 +146,7 @@ where
         let Some(inc) = self.incidents.get_mut(id) else {
             return;
         };
-        inc.state = match &report.outcome {
-            Outcome::Ignored => State::Logged,
-            Outcome::WatchOnly => State::WatchOnly,
-            Outcome::Resumed => State::Warned,
-            Outcome::AwaitingUser => State::AwaitingUser,
-            Outcome::Killed => State::Killed,
-            Outcome::Refused { .. } => State::Refused,
-            Outcome::ProcessGone => State::Gone,
-            Outcome::Failed { .. } => State::Failed,
-        };
+        inc.state = state_after(&report.outcome);
         inc.deadline_unix_ms = (inc.state == State::AwaitingUser).then(|| now + timeout);
         inc.reports.push(report);
     }
@@ -298,6 +290,46 @@ where
     pub fn responder(&self) -> &Responder<O, A, Q, SharedTrust<V>> {
         &self.responder
     }
+}
+
+/// Where an incident stands after a response with this outcome.
+pub fn state_after(outcome: &Outcome) -> State {
+    match outcome {
+        Outcome::Ignored => State::Logged,
+        Outcome::WatchOnly => State::WatchOnly,
+        Outcome::Resumed => State::Warned,
+        Outcome::AwaitingUser => State::AwaitingUser,
+        Outcome::Killed => State::Killed,
+        Outcome::Refused { .. } => State::Refused,
+        Outcome::ProcessGone => State::Gone,
+        Outcome::Failed { .. } => State::Failed,
+    }
+}
+
+/// The `service.log` line for a handled event: one for a new or escalated
+/// incident, none for an access that only joined one. Decision and outcome use
+/// the incident JSON's names; the reason is the one that decided it.
+pub fn log_line(h: &Handled, inc: &Incident) -> Option<String> {
+    let what = match h.observation {
+        Observation::New(_) => "new incident",
+        Observation::Escalate(_) => "incident escalated",
+        Observation::Merged(_) => return None,
+    };
+    let image = inc
+        .image
+        .as_ref()
+        .map_or("<unknown program>".into(), |p| p.display().to_string());
+    let outcome = h.outcome.as_ref().map_or("none", |o| state_after(o).name());
+    let reason = match inc.deciding_reason.as_str() {
+        "" => "-",
+        r => r,
+    };
+    Some(format!(
+        "{what} {}: process {} {image}; decision {}; outcome {outcome}; reason: {reason}",
+        inc.id,
+        inc.pid,
+        inc.level.name(),
+    ))
 }
 
 fn resumed_state(outcome: &Outcome) -> State {

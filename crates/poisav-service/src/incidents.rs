@@ -33,6 +33,18 @@ pub enum Level {
     Kill,
 }
 
+impl Level {
+    /// Its name, as written to JSON ("kill", "suspend_and_ask", ...).
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Ignore => "ignore",
+            Level::Warn => "warn",
+            Level::SuspendAndAsk => "suspend_and_ask",
+            Level::Kill => "kill",
+        }
+    }
+}
+
 impl From<Decision> for Level {
     fn from(d: Decision) -> Self {
         match d {
@@ -84,6 +96,23 @@ pub enum State {
 }
 
 impl State {
+    /// Its name, as written to JSON ("killed", "awaiting_user", ...).
+    pub fn name(self) -> &'static str {
+        match self {
+            State::New => "new",
+            State::Logged => "logged",
+            State::WatchOnly => "watch_only",
+            State::Warned => "warned",
+            State::AwaitingUser => "awaiting_user",
+            State::TimedOutSuspended => "timed_out_suspended",
+            State::Resumed => "resumed",
+            State::Killed => "killed",
+            State::Refused => "refused",
+            State::Gone => "gone",
+            State::Failed => "failed",
+        }
+    }
+
     /// Whether the incident is waiting for an administrator.
     pub fn is_pending(self) -> bool {
         matches!(self, State::AwaitingUser | State::TimedOutSuspended)
@@ -123,6 +152,9 @@ pub struct Incident {
     pub level: Level,
     /// The trust engine's reasons for it.
     pub reasons: Vec<String>,
+    /// The one of those that decided it (see [`poisav_trust::Verdict`]).
+    #[serde(default)]
+    pub deciding_reason: String,
     /// Where it stands.
     pub state: State,
     /// When an unanswered "suspend and ask" times out (Unix ms).
@@ -182,6 +214,8 @@ pub struct Sighting<'a> {
     pub level: Level,
     /// Its reasons.
     pub reasons: &'a [String],
+    /// The reason that decided it.
+    pub deciding_reason: &'a str,
     /// When (Unix ms).
     pub at: u64,
 }
@@ -244,6 +278,7 @@ impl IncidentLog {
                 ));
                 inc.level = s.level;
                 inc.reasons = s.reasons.to_vec();
+                inc.deciding_reason = s.deciding_reason.to_string();
                 return Observation::Escalate(id);
             }
             return Observation::Merged(id);
@@ -264,6 +299,7 @@ impl IncidentLog {
             kinds: BTreeSet::from([s.kind.clone()]),
             level: s.level,
             reasons: s.reasons.to_vec(),
+            deciding_reason: s.deciding_reason.to_string(),
             state: State::New,
             deadline_unix_ms: None,
             notes: Vec::new(),
@@ -357,6 +393,7 @@ mod tests {
             kind: "read".into(),
             level,
             reasons,
+            deciding_reason: reasons.last().map_or("", String::as_str),
             at,
         }
     }
@@ -469,6 +506,7 @@ mod tests {
         let inc = log.get(1).unwrap();
         assert_eq!(inc.level, Level::Kill);
         assert_eq!(inc.reasons, write);
+        assert_eq!(inc.deciding_reason, "wrote");
         assert_eq!(inc.notes.len(), 1);
     }
 
@@ -526,5 +564,38 @@ mod tests {
             serde_json::to_string(&Level::SuspendAndAsk).unwrap(),
             "\"suspend_and_ask\""
         );
+    }
+
+    #[test]
+    fn names_match_the_json() {
+        for l in [
+            Level::Ignore,
+            Level::Warn,
+            Level::SuspendAndAsk,
+            Level::Kill,
+        ] {
+            assert_eq!(
+                serde_json::to_string(&l).unwrap(),
+                format!("\"{}\"", l.name())
+            );
+        }
+        for s in [
+            State::New,
+            State::Logged,
+            State::WatchOnly,
+            State::Warned,
+            State::AwaitingUser,
+            State::TimedOutSuspended,
+            State::Resumed,
+            State::Killed,
+            State::Refused,
+            State::Gone,
+            State::Failed,
+        ] {
+            assert_eq!(
+                serde_json::to_string(&s).unwrap(),
+                format!("\"{}\"", s.name())
+            );
+        }
     }
 }
