@@ -44,14 +44,15 @@ A damaged `vault.key`, or one from another machine or user, fails with "DPAPI co
 
 `Vault::quarantine(path, reason)`:
 
-1. Read the file and compute its SHA-256.
+1. Open the file once with `CreateFileW` (read and delete access, others may only read, `FILE_FLAG_OPEN_REPARSE_POINT`). Refuse it if it is a link (a reparse point whose tag is a "name surrogate": junctions, symbolic links), or if `GetFinalPathNameByHandleW` says it really lives somewhere other than `path` (a folder on the way was swapped for a junction). Read it through that handle and compute its SHA-256. If it can be read but not deleted (another program holds it open without delete sharing, or its permissions forbid deleting), it is opened read-only (still checked the same way) and can only be stored, not deleted.
 2. Encrypt it and write the blob (to `*.tmp`, then rename, so a crash never leaves a half-written blob under the real name).
 3. **Verify**: read the blob back from disk, decrypt it in memory and compare the SHA-256 with step 1. If anything differs, the blob is removed and the original is left untouched.
 4. Write the JSON record, with the original marked "not deleted yet", so a crash after this point can't lose track of the item.
-5. Delete the original (clearing the read-only flag first if set) and update the record:
+5. Delete the original through the same handle (`SetFileInformationByHandle` with `FileDispositionInfoEx`: delete, POSIX semantics, ignore the read-only flag) and update the record:
    - `Deleted`;
-   - `DeleteAtReboot { error }` if the file is in use: `MoveFileExW(path, NULL, MOVEFILE_DELAY_UNTIL_REBOOT)` asks Windows to delete it at the next restart. This needs administrator rights;
-   - `Remains { error }` if neither worked. The original is still there, and the record says so.
+   - `Remains { error }` if it couldn't be deleted. The original is still there, and the record says so.
+
+Why the handle: the vault runs as SYSTEM, seconds after the process was suspended, on a path in a folder the user controls. Working by path would let the user swap that folder for a junction and have SYSTEM read or delete any file. Nothing is ever scheduled for deletion at restart any more: `MoveFileExW(..., MOVEFILE_DELAY_UNTIL_REBOOT)` resolves the path again at boot, through whatever junction is there by then. (`DeleteAtReboot` still exists only so records from older versions load.)
 
 The record holds: `id`, `original_path`, `sha256`, `size`, `quarantined_at_unix_ms`, `reason` and `original` (the status above). When the response engine quarantines a killed program, `reason` names the process, the time its evidence was captured and the trust engine's reasons, linking the item to its evidence record.
 
@@ -63,8 +64,9 @@ The vault plugs into the response engine through `poisav_response::Quarantine`; 
 
 1. Decrypt (fails on tampering or a wrong key) and check the SHA-256 against the record.
 2. Pick the target: `to`, or the original path. If it exists and `force` isn't set, refuse.
-3. Create missing parent folders, write the file (`*.tmp` then rename).
-4. Read it back and check the SHA-256 again. On a mismatch the file is removed and an error returned.
+3. Open every existing folder on the target's path without following links and refuse if any is a junction or link. Create missing folders one level at a time and check each. Then hold the target's folder open (without delete sharing, so it can't be renamed or swapped while restoring) and check its real path.
+   Create a temporary file next to the target with `CREATE_NEW` and `FILE_FLAG_OPEN_REPARSE_POINT`, check with `GetFinalPathNameByHandleW` that it landed in that folder (if not, delete it through the handle and refuse), and write through that handle. Without this, a user could point their own folder at, say, the all-users Startup folder and have SYSTEM write a program there.
+4. Read it back and check the SHA-256. Then rename it to the target's name by handle, relative to the held folder (`NtSetInformationFile`, `FileRenameInformation` with that folder as `RootDirectory`), replacing an existing file only with `force`. Until then the existing file is untouched, so a failed restore never loses it. On any failure the temporary file is deleted.
 5. Remove the item from the vault. A restored file is no longer quarantined.
 
 `Vault::delete(id)` removes the blob and the record.
@@ -126,7 +128,7 @@ The copy is Microsoft-signed, but it ran from Temp, so it was not treated as a s
 
 ## Tests
 
-Unit tests (11, temporary folders and fixed test keys):
+Unit tests (13, temporary folders and fixed test keys):
 
 - byte-for-byte round trip, with the original deleted and the hash and size recorded;
 - the blob is inert: `.pvq`, starts with `PoisAVq1` not `MZ`, contains none of the original's marker bytes, no leftover temporaries;
@@ -137,18 +139,26 @@ Unit tests (11, temporary folders and fixed test keys):
 - list and delete;
 - ids that try to escape the vault are refused;
 - a read-only original is still deleted;
-- the vault works through the response engine's `Quarantine` trait.
+- the vault works through the response engine's `Quarantine` trait;
+- path comparison ignores case, `\\?\` prefixes and trailing separators;
+- a file at the root of a drive or share can be restored there.
 
-Windows integration tests (3, no admin):
+Windows integration tests (9, no admin, plus 1 that needs admin):
 
 - DPAPI user scope: the key file is created wrapped (not 32 raw bytes), reopening unwraps the same key and restores an item, and a damaged key file is refused;
 - DPAPI machine scope: create and reopen;
-- locked original: with the file held open without delete sharing (as a running program's image is), quarantine still stores and verifies the encrypted copy, records `Remains` (or `DeleteAtReboot` when elevated), and the original is still there.
+- locked original: with the file held open without delete sharing (as a running program's image is), quarantine still stores and verifies the encrypted copy, records `Remains`, and the original is still there;
+- quarantine of `Downloads\evil.exe` after `Downloads` was replaced by a junction to another folder is refused, and the file there is untouched;
+- restore is refused (with and without `force`) when the target's folder, or a folder higher up, is a junction, and nothing is written under the junction's target;
+- a file that can be read but not deleted (Everyone denied delete, and delete-child on its folder) is still stored, and recorded as `Remains`;
+- a forced restore replaces the file and leaves no temporary files; a forced restore onto a folder fails, keeps the folder and the item;
+- elevated only (`#[ignore]`, run with `--ignored` as admin): a locked original never appears in `PendingFileRenameOperations`.
 
 ## Limits
 
 - **Folder permissions.** With a machine-scope key, the vault folder's ACL is what keeps other local users and programs from unwrapping the key and decrypting items. The service locks `%ProgramData%\PoisAV` down to SYSTEM and Administrators ([service.md](service.md)); a vault elsewhere isn't protected that way. Original file permissions (ACLs) aren't recorded yet; a restored file gets the default permissions of its folder.
-- **Running programs.** A running program's file can't be deleted. The response engine kills first so this rarely matters, but a file in use by something else stays where it is until a restart (with admin) or for good (without admin). The record says which.
-- **Restoring over a pending delete.** If an item's original is scheduled for deletion at restart and it is restored to the same path with `--force`, Windows will still delete it at the next restart.
+- **Running programs.** A running program's file can't be deleted. The response engine kills first so this rarely matters, but a file in use by something else stays where it is (`Remains`); it is not deleted at restart.
+- **Links on the way.** Quarantine and restore refuse paths that go through a junction or symbolic link, and paths whose real location differs (such as `subst` drives). OneDrive placeholders and other non-redirecting reparse points are fine. Restore a refused item with `--to` to a plain folder.
+- **Untested here:** deleting on FAT/exFAT (falls back to the plain delete) and OneDrive folders weren't available on the test machine.
 - **Whole file in memory.** Files are read and encrypted in memory, which is fine for programs but not for multi-gigabyte files.
 - **No recovery without the key.** If `vault.key` is lost or damaged, or Windows' DPAPI keys are reset (for example by reinstalling Windows), the vault's contents can't be decrypted.
