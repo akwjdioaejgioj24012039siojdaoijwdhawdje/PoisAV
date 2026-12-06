@@ -201,7 +201,7 @@ fn refuses_own_process_and_critical_ones() {
         ));
     }
     // A guard for another pid still protects that pid's parent.
-    assert!(Guard::new(1, Some(me)).check(me, "x.exe").is_err());
+    assert!(Guard::new(1, Some(me)).check(me, "x.exe", None).is_err());
 }
 
 /// Adds HKCU Run values and deletes them again on drop, even after a panic.
