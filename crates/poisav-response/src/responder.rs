@@ -222,7 +222,10 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
             r.outcome = Outcome::ProcessGone;
             return r;
         };
-        if let Err(reason) = self.guard.check(pid, &name) {
+        if let Err(reason) = self
+            .guard
+            .check(pid, &name, self.os.image_path(pid).as_deref())
+        {
             r.log.push(format!("refused: {reason}"));
             r.outcome = Outcome::Refused { reason };
             return r;
@@ -462,7 +465,10 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
             r.outcome = Outcome::ProcessGone;
             return r;
         };
-        if let Err(reason) = self.guard.check(pid, &name) {
+        if let Err(reason) = self
+            .guard
+            .check(pid, &name, self.os.image_path(pid).as_deref())
+        {
             r.log.push(format!("refused: {reason}"));
             r.outcome = Outcome::Refused { reason };
             return r;
@@ -492,7 +498,7 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
                     .find(|e| e.pid == p)
                     .map(|e| e.name.as_str())
                     .unwrap_or("");
-                match self.guard.check(p, name) {
+                match self.guard.check(p, name, self.os.image_path(p).as_deref()) {
                     Ok(()) => true,
                     Err(why) => {
                         log.push(format!("skipping process {p}: {why}"));
@@ -525,6 +531,8 @@ mod tests {
         None
     }
 
+    const SYS32_LSASS: &str = r"C:\Windows\System32\lsass.exe";
+
     /// evil (10) -> cmd (11) -> vssadmin (12); unrelated 20.
     fn setup(watch_only: bool) -> Responder<FakeOs, FakeStore, StubQuarantine, Trust> {
         let os = FakeOs::default();
@@ -534,6 +542,7 @@ mod tests {
             .add(12, 11, "vssadmin.exe", 120)
             .add(20, 1, "notepad.exe", 50)
             .add(600, 1, "lsass.exe", 2);
+        os.set_image(600, Some(SYS32_LSASS));
         let store = FakeStore::default();
         store.run_key("Evil", r"C:\Users\x\Downloads\evil.exe /persist");
         store.run_key("Other", r"C:\Users\x\Downloads\notepad.exe");
@@ -542,7 +551,7 @@ mod tests {
             ..Default::default()
         };
         Responder::new(os, store, StubQuarantine::default(), trust(), options)
-            .with_guard(Guard::new(9999, Some(9998)))
+            .with_guard(Guard::new(9999, Some(9998)).with_system32(r"C:\Windows\System32"))
             .with_env(env)
     }
 
@@ -663,9 +672,42 @@ mod tests {
         let r = setup(false);
         // A critical process listed as a child of the target (spoofed parent pid).
         r.os().add(13, 10, "csrss.exe", 130);
+        r.os().set_image(13, Some(r"C:\Windows\System32\csrss.exe"));
         let rep = r.respond(10, Decision::Kill, &[]);
         assert!(r.os().alive(13));
         assert!(rep.log.iter().any(|l| l.contains("skipping process 13")));
+    }
+
+    #[test]
+    fn malware_named_like_a_critical_process_is_stopped() {
+        let r = setup(false);
+        // csrss.exe saved in Downloads is just malware with a borrowed name.
+        r.os().add(30, 1, "csrss.exe", 300);
+        let rep = r.respond(30, Decision::Kill, &[]);
+        assert!(
+            !matches!(rep.outcome, Outcome::Refused { .. }),
+            "{:?}",
+            rep.log
+        );
+        assert!(!r.os().alive(30));
+    }
+
+    #[test]
+    fn child_named_like_a_critical_process_outside_system32_is_stopped() {
+        let r = setup(false);
+        r.os().add(13, 10, "lsass.exe", 130);
+        let rep = r.respond(10, Decision::Kill, &[]);
+        assert!(!r.os().alive(13), "{:?}", rep.log);
+    }
+
+    #[test]
+    fn critical_name_with_unreadable_image_is_refused() {
+        let r = setup(false);
+        r.os().add(31, 1, "services.exe", 310);
+        r.os().set_image(31, None);
+        let rep = r.respond(31, Decision::Kill, &[]);
+        assert!(matches!(rep.outcome, Outcome::Refused { .. }));
+        assert!(r.os().alive(31));
     }
 
     #[test]

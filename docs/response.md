@@ -109,10 +109,10 @@ Kill hands the executable, and the reason, to a `Quarantine` trait. The real imp
 The `Guard` refuses, with a reason:
 
 - pid 0 and 4 (the kernel);
-- `csrss.exe`, `wininit.exe`, `winlogon.exe`, `lsass.exe`, `services.exe`, `smss.exe`: stopping any of these crashes or locks up Windows;
+- `csrss.exe`, `wininit.exe`, `winlogon.exe`, `lsass.exe`, `services.exe`, `smss.exe`, but only when the executable really is `%SystemRoot%\System32\<name>`: stopping any of these crashes or locks up Windows;
 - PoisAV's own process, and the process that started it.
 
-The guard applies to the target *and* to every process found in its tree, so a critical process listed under a malicious parent (parent pids can be spoofed) is skipped, not suspended. The name check matches on file name alone, which errs on the side of not acting.
+The guard applies to the target *and* to every process found in its tree, so a critical process listed under a malicious parent (parent pids can be spoofed) is skipped, not suspended. The name alone is not enough: malware saved as `Downloads\csrss.exe` is stopped like any other process. If the name is critical but the full path can't be read, or isn't a plain drive path (a device path, `..`), the guard refuses anyway, to be safe.
 
 **Watch-only mode** (`ResponseOptions::watch_only`) never suspends, resumes, kills or removes anything. It still captures evidence (read-only) and logs what each step would have done, including which autostart entries would be removed.
 

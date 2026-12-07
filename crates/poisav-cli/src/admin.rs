@@ -459,13 +459,31 @@ pub fn service(command: ServiceCommand) -> Result<ExitCode, String> {
 /// so an MSI uninstall always completes.
 fn purge_data(data_dir: &Path, remove_vault: bool) {
     let config_path = data_dir.join("config.toml");
-    let config = poisav_service::host::effective_config(&config_path)
-        .map(|(c, _)| c)
+    // Purging deletes files as an administrator, so only trust a config that
+    // only administrators could have written.
+    let config = poisav_service::host::service_config(&config_path)
+        .map(|(c, warnings)| {
+            for w in warnings {
+                println!("warning: {w}");
+            }
+            c
+        })
         .unwrap_or_else(|e| {
             println!("warning: {e}; using the default paths");
             poisav_service::config::Config::defaults(data_dir)
         });
-    let r = crate::setup::purge(data_dir, &config.registry, &config.vault_dir, remove_vault);
+    // The decoy list says which files to delete; if others could have written
+    // it, delete none of them.
+    let trust = poisav_service::acl::config_trust_problem_at(&config_path);
+    let registry = crate::setup::purge_registry(trust.is_none(), &config.registry, data_dir);
+    if registry.is_none() {
+        println!(
+            "warning: not removing decoys, because the decoy list {} can't be trusted ({}). Delete them by hand.",
+            config.registry.display(),
+            trust.unwrap_or_else(|| "it is outside the data folder".into())
+        );
+    }
+    let r = crate::setup::purge(data_dir, registry, &config.vault_dir, remove_vault);
     println!(
         "Removed {} decoys; left {} that had changed (they may hold someone's data now).",
         r.decoys_removed.len(),
@@ -492,11 +510,19 @@ fn purge_data(data_dir: &Path, remove_vault: bool) {
 
 /// Creates the data folder, locks it to SYSTEM and Administrators, writes a
 /// commented config file if there is none, and applies installer settings.
+///
+/// A folder that someone other than SYSTEM or Administrators could have filled
+/// (for example one an ordinary user created before the install) is renamed out
+/// of the way, untouched, and a fresh one is made.
 fn install_data_dir(dir: &Path, settings: &crate::setup::InstallSettings) -> Result<(), String> {
-    poisav_service::acl::harden_dir(dir)
+    let moved = poisav_service::acl::prepare_data_dir(dir)
         .map_err(|e| format!("locking down {}: {e}", dir.display()))?;
-    poisav_service::acl::take_ownership(dir)
-        .map_err(|e| format!("making Administrators the owner of {}: {e}", dir.display()))?;
+    if let Some((aside, why)) = moved {
+        println!(
+            "warning: {why}, so its contents can't be trusted. Moved it to {} (nothing in it is used) and started a fresh folder.",
+            aside.display()
+        );
+    }
     let config = dir.join("config.toml");
     if !config.exists() {
         std::fs::write(&config, DEFAULT_CONFIG)
@@ -513,6 +539,9 @@ fn install_data_dir(dir: &Path, settings: &crate::setup::InstallSettings) -> Res
             println!("Set {key} = {value} in {}.", config.display());
         }
     }
+    // Whatever was just written belongs to Administrators too.
+    poisav_service::acl::take_ownership(dir)
+        .map_err(|e| format!("making Administrators the owner of {}: {e}", dir.display()))?;
     println!("Locked {} to SYSTEM and Administrators.", dir.display());
     Ok(())
 }

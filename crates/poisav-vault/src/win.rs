@@ -1,14 +1,11 @@
-//! DPAPI and delete-on-reboot.
+//! DPAPI.
 
-use std::path::Path;
-
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::HSTRING;
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
 use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN,
     CRYPT_INTEGER_BLOB,
 };
-use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
 
 use crate::key::Scope;
 use crate::VaultError;
@@ -81,17 +78,4 @@ pub(crate) fn dpapi_unprotect(data: &[u8], scope: Scope) -> Result<Vec<u8>, Vaul
         })?;
         Ok(take(out))
     }
-}
-
-/// Asks Windows to delete `path` at the next restart. Needs administrator rights.
-pub(crate) fn delete_at_reboot(path: &Path) -> Result<(), String> {
-    // SAFETY: plain call with a valid path string.
-    unsafe {
-        MoveFileExW(
-            &HSTRING::from(path.as_os_str()),
-            PCWSTR::null(),
-            MOVEFILE_DELAY_UNTIL_REBOOT,
-        )
-    }
-    .map_err(|e| e.message())
 }
