@@ -410,8 +410,11 @@ pub fn run(
     let installed = match InstallState::load_or_create(&config.data_dir, clock.now_ms()) {
         Ok(s) => s.installed_unix_ms,
         Err(e) => {
-            problem(&log, format!("Could not read or write state.json: {e}"));
-            clock.now_ms()
+            problem(
+                &log,
+                format!("Could not read or write state.json, so the watch-only trial counts as over: {e}"),
+            );
+            InstallState::UNKNOWN.installed_unix_ms
         }
     };
     let wo = watch_only_state(&config, installed, clock.now_ms());

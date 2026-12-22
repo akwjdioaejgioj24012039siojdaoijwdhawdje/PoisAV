@@ -51,7 +51,7 @@ How the mode is decided, first match wins:
 3. `watch_only` in `config.toml`.
 4. The trial: on while less than `WatchOnlyDays` (policy) or `watch_only_days` (config, default 7) days have passed since installation. 0 days means no trial.
 
-The trial counts from the first `poisav service install`, kept in `%ProgramData%\PoisAV\state.json` as `installed_unix_ms`. Reinstalling or upgrading keeps the original date, so a reinstall doesn't restart the trial; delete `state.json` to start a new one. If the file is missing when the service starts it is created then.
+The trial counts from the first `poisav service install`, kept in `%ProgramData%\PoisAV\state.json` as `installed_unix_ms`. Reinstalling or upgrading keeps the original date, so a reinstall doesn't restart the trial; delete `state.json` to start a new one. If the file is missing when the service starts it is created then. If it exists but can't be read, the trial counts as over (protection is on) and a problem is logged.
 
 `poisav status` shows the mode, the reason and, during the trial, the days left:
 

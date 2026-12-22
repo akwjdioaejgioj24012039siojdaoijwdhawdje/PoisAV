@@ -377,7 +377,10 @@ pub fn service(command: ServiceCommand) -> Result<ExitCode, String> {
                 &data_dir,
                 poisav_service::pipeline::now_ms(),
             )
-            .map_err(|e| format!("writing state.json: {e}"))?;
+            .unwrap_or_else(|e| {
+                println!("warning: could not read or write state.json, so the watch-only trial counts as over: {e}");
+                poisav_service::policy::InstallState::UNKNOWN
+            });
             poisav_service::events::register_source(poisav_service::SERVICE_NAME)
                 .map_err(|e| format!("registering the PoisAV event source: {e}"))?;
             let existed = scm::query()?.is_some();
