@@ -90,7 +90,7 @@ An incident's state is one of:
 - **Account:** LocalSystem. ETW kernel tracing, suspending and killing other users' and elevated processes, editing HKLM autostarts, and machine-scope DPAPI all need it. A service account with fewer rights couldn't stop ransomware running as an administrator.
 - **Start:** automatic, delayed (starts shortly after boot, so it doesn't slow logon).
 - **Recovery:** restart after 5 s, 30 s, then every 60 s; the failure count resets after a day. "Failure actions on non-crash failures" is on, so an exit with an error also restarts it. Setting restart actions needs the start right on the service as well as the change-config right, so `install` asks for both. If a step after creating the service fails, the message names the step and the Windows error; it doesn't suggest elevation, because creating the service already needed it.
-- **Start-up:** load the config; lock down and take ownership of the data folder; open the vault (on failure, log and quarantine nothing); build the pipeline; start the pipe API; load the decoy registry and start the ETW sensor.
+- **Start-up:** load the config (ignored, with defaults and watch-only off, unless only SYSTEM and Administrators could have written it; see below); lock down and take ownership of the data folder; open the vault (on failure, log and quarantine nothing); build the pipeline; start the pipe API; load the decoy registry and start the ETW sensor.
 - **Loop:** wait up to 0.5 s for events, take up to 1024 at once, handle them, apply timeouts, write changed incidents, record ETW losses. If the sensor can't start (no decoys yet, ETW failure), the API still runs and the sensor is retried every 30 s. After `decoys plant --service` it restarts immediately with the new decoys.
 - **Stop / shutdown:** both set a flag. The loop exits, the ETW session is stopped (so no orphaned kernel trace session is left), and the pipe server stops.
 - **Log:** the Windows Application log (source `PoisAV`) and JSON-lines files in `%ProgramData%\PoisAV\Logs`, with fixed event IDs: start, stop, sensor state, each *new* or *escalated* incident (not every access), every response step, timeouts and problems. An incident event names the reason that decided it, not the first one considered (for a signed program that is always the signature); an escalation brings its own. `poisav incidents` shows the same reason; `poisav evidence` has the full list. See [logging.md](logging.md).
@@ -134,7 +134,13 @@ Holds the vault and its key, config, logs, evidence and undo data. `C:\ProgramDa
 - **DACL `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`**: SYSTEM and Administrators full control. `P` blocks inheritance from `C:\ProgramData`; `OICI` and `AI` push the same two entries onto everything inside, including what already exists (`SetNamedSecurityInfoW` propagates them).
 - **Owner:** the Administrators group, set on the folder and everything inside (links and junctions inside are not followed). An owner can always change permissions, so a folder an ordinary user created before installation would otherwise stay under their control.
 
-`poisav service install` does both. The service repeats them at every start, which also repairs tampering.
+Hardening never goes through a link: if the folder, or anything inside it, is a junction or other reparse point, nothing is changed and an error is reported (otherwise `SetNamedSecurityInfoW` would rewrite the permissions of whatever the junction points at). Everything inside loses any permissions of its own and just inherits the folder's, so a file a user set up beforehand with `icacls /inheritance:r /grant Users:F` doesn't keep that access. Owners are set through a handle opened without following links. A folder that doesn't exist yet is created with its DACL already in place.
+
+**A folder that was there before the install.** Any user can create `C:\ProgramData\PoisAV` before PoisAV is installed and fill it with a `config.toml`, a decoy list or a `Quarantine` folder. So `poisav service install` first checks who could have written what is there. If the folder lets anyone other than SYSTEM and Administrators in (for example one an administrator made that still inherits `C:\ProgramData`'s "users may create files"), or the folder or anything inside it is owned by someone other than SYSTEM, Administrators or TrustedInstaller, has an entry of its own letting others in, or can't be read, the folder is renamed to `PoisAV.untrusted-<seconds>` (untouched, nothing in it used or deleted), a warning is printed, and a fresh folder is made. A junction at that name is renamed the same way (the link itself, not its target). The fresh folder is created with its DACL in place by a call that fails if anything is already there, so a folder someone renames into place in the meantime is never adopted. A junction an administrator made is refused. When an existing folder is kept and locked down, the install looks once more, so anything planted in between is caught, and only then hands everything to Administrators.
+
+**Reading `config.toml`.** The service reads its config before it can lock anything down, so it first checks that the folder is owned by SYSTEM or Administrators and admin-only (`D:P...`, SY and BA only), and that `config.toml` (if there is one) is owned by them, lets only them in and is not a link. If not, it logs a problem, ignores the file and runs with the defaults and **watch-only off**, so a planted config can't switch protection off. `poisav-service --console` does the same. `uninstall --purge` does the same check; if the config can't be trusted, or the decoy list is outside the data folder, it doesn't remove any decoys, since it deletes whatever that list names.
+
+`poisav service install` does all this. The service hardens the folder in place again at every start (without moving it), which also repairs tampering. It hands the folder to Administrators only if its config could already be trusted; otherwise that would hide who wrote it and the next start would trust it. It logs a problem instead, and running `poisav service install` again moves the folder aside.
 
 ## Command line
 
@@ -187,16 +193,23 @@ The PoisAV service is not installed.
   - an already exited process is recorded as `gone`;
   - the API on top: status, incidents, evidence, decide, watch-only, quarantine list and restore against a real vault in a temp folder, plant and verify decoys.
 - **Wire format (3):** request names and fields, error answers for bad input, response shape.
-- **Real pipes and ACLs (7, no elevation):**
+- **Real pipes and ACLs (14, no elevation, plus 2 elevated-only):**
   - round trip over a real pipe with the test DACL, and the pipe is gone after stop;
   - 8 clients × 5 requests at once;
   - garbage gets an error answer and the server carries on;
   - a second server can't take over the name;
   - the **service DACL refuses a non-elevated user** (and admits an elevated admin);
   - hardening a temp folder leaves only SY and BA on it and on files already inside, and a non-elevated user can no longer read them;
-  - only an admin can hand a folder to Administrators.
+  - only an admin can hand a folder to Administrators;
+  - hardening refuses a junction at the top and a junction inside, and leaves the junction's target untouched;
+  - hardening resets files and folders that had their own permissions (`Everyone` full control) so they inherit SY and BA only;
+  - owner, DACL and link status are read without following a junction;
+  - a config in a folder others can write is not trusted, and the service then runs with defaults and watch-only off;
+  - a folder planted before install (with a `config.toml` letting everyone in) is moved aside, kept, and replaced by a fresh admin-only folder;
+  - elevated only (`#[ignore]`): a service start on a folder with an ignored config doesn't make that config trusted;
+  - elevated only (`#[ignore]`): after `prepare_data_dir` the folder and everything inside are owned by Administrators, a second run keeps the folder, and its config is trusted.
 - **SCM (5):** registration is LocalSystem, auto start, own process; recovery restarts and never reboots; install asks for the start right that restart actions need; a failed step after creating the service doesn't blame elevation; querying needs no elevation. **Install, start, stop and uninstall are not run by the tests.**
-- **Smaller unit tests (8):** the pipe and data-folder DACL strings parse and admit only SYSTEM and Administrators, the admin-only check rejects anything else, dates in the log, and `poisav-service` argument parsing.
+- **Smaller unit tests (19):** the pipe and data-folder DACL strings parse and admit only SYSTEM and Administrators, the admin-only check rejects anything else, which owners are trusted, what to do with an existing data folder (create, harden, move aside or refuse) for user-owned folders, folders others can write to, planted or unreadable contents, entries with their own grants to others, and junctions, when a config is trusted, dates in the log, and `poisav-service` argument parsing.
 - **CLI:** parsing of every new command, the sample config equals the defaults, and install refuses without elevation.
 
 ## Needs an admin run to verify

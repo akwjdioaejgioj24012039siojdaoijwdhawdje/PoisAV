@@ -95,10 +95,45 @@ fn problem(log: &Logger, message: String) {
     log.write(&Event::new(EventId::ServiceProblem, message));
 }
 
-/// Loads `config.toml`, then applies machine policy over it.
+/// Loads `config.toml`, then applies machine policy over it. The warnings are
+/// ready to log.
 pub fn effective_config(path: &Path) -> Result<(Config, Vec<String>), String> {
-    let mut config = Config::load(path).map_err(|e| e.to_string())?;
-    let warnings = crate::policy::apply(&mut config, &RegistryPolicy);
+    let config = Config::load(path).map_err(|e| e.to_string())?;
+    Ok(with_policy(config))
+}
+
+fn with_policy(mut config: Config) -> (Config, Vec<String>) {
+    let warnings = crate::policy::apply(&mut config, &RegistryPolicy)
+        .into_iter()
+        .map(|w| format!("Policy: {w}"))
+        .collect();
+    (config, warnings)
+}
+
+/// Like [`effective_config`], but only uses `config.toml` if no one other than
+/// SYSTEM and Administrators can have written it (its folder is locked down and
+/// owned by them, and so is the file). Otherwise the file is ignored: the
+/// defaults are used with watch-only off, so a planted config can't switch
+/// protection off, and a warning says why. Used by the service and by
+/// `uninstall --purge`, which run with more rights than whoever could write there.
+pub fn service_config(path: &Path) -> Result<(Config, Vec<String>), String> {
+    let Some(why) = crate::acl::config_trust_problem_at(path) else {
+        return effective_config(path);
+    };
+    let data_dir = path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(Config::default_data_dir);
+    let mut config = Config::defaults(&data_dir);
+    config.watch_only = Some(false);
+    let (config, mut warnings) = with_policy(config);
+    warnings.insert(
+        0,
+        format!(
+            "Ignored {}: {why}. Running with the default settings and protection on.",
+            path.display()
+        ),
+    );
     Ok((config, warnings))
 }
 
@@ -333,6 +368,29 @@ fn update_watch_only(
     }
 }
 
+/// Locks the data folder down in place (see [`crate::acl::harden_dir`]). The
+/// folder is handed to Administrators only if its config could already be
+/// trusted: otherwise that would hide that someone else wrote it, and the next
+/// start would trust it. Then it says so, and `poisav service install`, which
+/// moves such a folder aside, is the fix.
+pub fn lock_down_data_dir(dir: &Path) -> Result<(), String> {
+    let untrusted = crate::acl::config_trust_problem_at(&dir.join("config.toml"));
+    crate::acl::harden_dir(dir)
+        .map_err(|e| format!("Could not lock down {}: {e}", dir.display()))?;
+    if let Some(why) = untrusted {
+        return Err(format!(
+            "{} was locked down but not handed to Administrators, because others could have written to it ({why}). Run `poisav service install` again to move it aside.",
+            dir.display()
+        ));
+    }
+    crate::acl::take_ownership(dir).map_err(|e| {
+        format!(
+            "Could not make Administrators the owner of {}: {e}",
+            dir.display()
+        )
+    })
+}
+
 /// Runs everything until `stop` is set: hardens the data folder, builds the
 /// pipeline, serves the pipe API, runs the sensor and routes every decoy access
 /// through the pipeline.
@@ -343,16 +401,11 @@ pub fn run(
     log: Arc<Logger>,
 ) -> Result<(), String> {
     let clock = SystemClock;
-    if let Err(e) = crate::acl::harden_dir(&config.data_dir)
-        .and_then(|()| crate::acl::take_ownership(&config.data_dir))
-    {
-        problem(
-            &log,
-            format!("Could not lock down {}: {e}", config.data_dir.display()),
-        );
+    if let Err(e) = lock_down_data_dir(&config.data_dir) {
+        problem(&log, e);
     }
     for w in &warnings {
-        problem(&log, format!("Policy: {w}"));
+        problem(&log, w.clone());
     }
     let installed = match InstallState::load_or_create(&config.data_dir, clock.now_ms()) {
         Ok(s) => s.installed_unix_ms,
@@ -527,7 +580,7 @@ fn limits(config: &Config) -> Limits {
 
 /// `--console`: run in the foreground until Ctrl+C.
 pub fn run_console(config_path: &Path) -> Result<(), String> {
-    let (config, warnings) = effective_config(config_path)?;
+    let (config, warnings) = service_config(config_path)?;
     if !poisav_sensor_etw::is_elevated() {
         return Err(crate::scm::NOT_ELEVATED.into());
     }
@@ -551,7 +604,7 @@ pub fn run_as_service() -> Result<(), windows_service::Error> {
 }
 
 fn service_main(_arguments: Vec<OsString>) {
-    let loaded = effective_config(&Config::default_path());
+    let loaded = service_config(&Config::default_path());
     let log = Arc::new(match &loaded {
         Ok((c, _)) => Logger::open(&c.log_dir, limits(c), false),
         Err(_) => Logger::open(

@@ -17,6 +17,7 @@ use aes_gcm::{Aes256Gcm, Key, Nonce};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod file;
 pub mod key;
 #[cfg(windows)]
 mod win;
@@ -60,6 +61,15 @@ pub enum VaultError {
     /// No such item.
     #[error("no quarantined item with id {0}")]
     NotFound(String),
+    /// The path was refused because it could lead somewhere else (a junction,
+    /// link or redirected folder).
+    #[error("{path}: refused: {reason}")]
+    Unsafe {
+        /// The path.
+        path: PathBuf,
+        /// Why.
+        reason: String,
+    },
     /// Restore target exists and `force` wasn't given.
     #[error("{0} already exists (use --force to overwrite)")]
     Exists(PathBuf),
@@ -80,7 +90,8 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> VaultError + '_ {
 pub enum OriginalStatus {
     /// Deleted.
     Deleted,
-    /// In use, so Windows will delete it at the next restart.
+    /// Scheduled for deletion at the next restart. Only older versions did
+    /// this (it could be redirected); kept so their records still load.
     DeleteAtReboot {
         /// Why it couldn't be deleted straight away.
         error: String,
@@ -195,9 +206,15 @@ impl Vault {
 
     /// Encrypts `path` into the vault, checks the stored copy decrypts to the same
     /// bytes, then deletes the original.
+    ///
+    /// The original is opened once, without following links, and refused if it
+    /// isn't really at `path` (a folder on the way was swapped for a junction).
+    /// Reading and deleting both go through that handle, so the file can't be
+    /// swapped in between.
     pub fn quarantine(&self, path: &Path, reason: &str) -> Result<Item, VaultError> {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        let data = std::fs::read(&path).map_err(io(&path))?;
+        let mut original = file::open_original(&path)?;
+        let data = original.read_all(&path)?;
         let sha256 = hex::encode(Sha256::digest(&data));
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -237,7 +254,7 @@ impl Vault {
         };
         // Record the item before deleting, so a crash can't lose track of it.
         self.write_meta(&item)?;
-        item.original = delete_original(&path);
+        item.original = original.delete();
         self.write_meta(&item)?;
         Ok(item)
     }
@@ -323,6 +340,9 @@ impl Vault {
     /// Decrypts an item back to its original path, or to `to`. Refuses to replace
     /// an existing file unless `force`. The restored file is hash-checked, then
     /// the item leaves the vault.
+    ///
+    /// Refuses a target with a junction or link anywhere on its path, and checks
+    /// the new file really landed at the target before writing to it.
     pub fn restore(&self, id: &str, to: Option<&Path>, force: bool) -> Result<PathBuf, VaultError> {
         let item = self.get(id)?;
         let data = self.decrypt(id)?;
@@ -332,19 +352,23 @@ impl Vault {
         let target = to
             .map(Path::to_path_buf)
             .unwrap_or(item.original_path.clone());
-        if target.exists() && !force {
-            return Err(VaultError::Exists(target));
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(io(parent))?;
-        }
-        write_atomic(&target, &data)?;
+        let target = std::path::absolute(&target).map_err(io(&target))?;
+        // Written under a temporary name first, so a failure never costs the
+        // file that is already there.
+        let mut staged = file::stage_restore(&target, force)?;
+        let written = match staged.write_and_read_back(&data) {
+            Ok(w) => w,
+            Err(e) => {
+                staged.discard();
+                return Err(e);
+            }
+        };
         drop(data);
-        let written = std::fs::read(&target).map_err(io(&target))?;
         if hex::encode(Sha256::digest(&written)) != item.sha256 {
-            let _ = std::fs::remove_file(&target);
+            staged.discard();
             return Err(VaultError::HashMismatch(target.display().to_string()));
         }
+        staged.commit(&target, force)?;
         self.remove_files(id)?;
         Ok(target)
     }
@@ -403,29 +427,6 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), VaultError> {
         let _ = std::fs::remove_file(&tmp);
         io(path)(e)
     })
-}
-
-fn delete_original(path: &Path) -> OriginalStatus {
-    // A read-only file can't be deleted until the flag is cleared.
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(path, perms);
-        }
-    }
-    match std::fs::remove_file(path) {
-        Ok(()) => OriginalStatus::Deleted,
-        Err(e) => {
-            let error = e.to_string();
-            #[cfg(windows)]
-            if win::delete_at_reboot(path).is_ok() {
-                return OriginalStatus::DeleteAtReboot { error };
-            }
-            OriginalStatus::Remains { error }
-        }
-    }
 }
 
 #[cfg(test)]

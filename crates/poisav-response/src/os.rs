@@ -115,6 +115,9 @@ pub(crate) mod fake {
             );
             self
         }
+        pub fn set_image(&self, pid: u32, image: Option<&str>) {
+            self.procs.borrow_mut().get_mut(&pid).unwrap().image = image.map(PathBuf::from);
+        }
         pub fn deny(&self, pid: u32) {
             self.procs.borrow_mut().get_mut(&pid).unwrap().deny = true;
         }
