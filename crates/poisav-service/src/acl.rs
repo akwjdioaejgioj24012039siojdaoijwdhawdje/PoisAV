@@ -270,8 +270,8 @@ mod win {
     use windows::Win32::Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-        READ_CONTROL, WRITE_OWNER,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING, READ_CONTROL, WRITE_OWNER,
     };
 
     use crate::pipe::SecurityDescriptor;
@@ -310,6 +310,11 @@ mod win {
         Ok(())
     }
 
+    /// Access that makes [`pin`] hold a name. Windows only looks at share modes for
+    /// handles that read, write or delete, so one with `READ_CONTROL` alone would let
+    /// others rename or delete the entry.
+    const HOLD: u32 = READ_CONTROL.0 | FILE_READ_DATA.0;
+
     /// Locks `path` down to [`super::DATA_DIR_SDDL`], creating it (and its
     /// parents) if needed. A new folder is created with that DACL already in
     /// place. Refuses, changing nothing, if the folder or anything inside it is a
@@ -325,7 +330,7 @@ mod win {
             Err(e) => return Err(e),
             Ok(_) => {}
         }
-        let top = pin(path, READ_CONTROL.0)?;
+        let top = pin(path, HOLD)?;
         if top.reparse {
             return Err(refuse(path));
         }
@@ -336,7 +341,7 @@ mod win {
         // Children first, while they can still be opened: drop their own DACLs so
         // they inherit. Then the folder's DACL, which flows down to all of them.
         for e in &inside {
-            let pinned = pin(&e.path, READ_CONTROL.0)?;
+            let pinned = pin(&e.path, HOLD)?;
             if pinned.reparse {
                 return Err(refuse(&e.path));
             }
@@ -716,6 +721,23 @@ mod win {
             let _ = LocalFree(Some(HLOCAL(sd.0)));
         }
         out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_held_folder_cannot_be_swapped() {
+            let dir = tempfile::tempdir().unwrap();
+            let held = dir.path().join("data");
+            std::fs::create_dir(&held).unwrap();
+            let pinned = pin(&held, HOLD).unwrap();
+            assert!(std::fs::rename(&held, dir.path().join("other")).is_err());
+            assert!(std::fs::remove_dir(&held).is_err());
+            drop(pinned);
+            std::fs::remove_dir(&held).unwrap();
+        }
     }
 }
 

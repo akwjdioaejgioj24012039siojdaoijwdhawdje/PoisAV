@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use poisav_core::documents::{document_of, looks_ordinary, read_head, renamed_copies};
+use poisav_core::documents::{document_of, is_text, looks_ordinary, read_head, renamed_copies};
 
 use crate::Snapshot;
 
@@ -102,10 +102,40 @@ fn key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
-/// Whether a file looks like a document. `None` if it is too short to say or can't be
-/// read.
-fn ordinary(path: &Path) -> Option<bool> {
-    looks_ordinary(&read_head(path)?)
+/// What a file looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Looks {
+    Good,
+    Bad,
+    Empty,
+}
+
+/// `None` if the file can't be read.
+fn looks(path: &Path) -> Option<Looks> {
+    let head = read_head(path)?;
+    Some(match looks_ordinary(&head) {
+        _ if head.is_empty() => Looks::Empty,
+        Some(true) => Looks::Good,
+        Some(false) => Looks::Bad,
+        // Shorter than any real document, except for a note.
+        None if is_text(&head) => Looks::Good,
+        None => Looks::Bad,
+    })
+}
+
+/// Whether the contents of a file are only in the cloud, such as OneDrive.
+fn online_only(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const OFFLINE_OR_RECALL: u32 = 0x1000 | 0x0004_0000 | 0x0040_0000;
+        meta.file_attributes() & OFFLINE_OR_RECALL != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
 }
 
 impl Search {
@@ -140,8 +170,17 @@ impl Search {
             return;
         }
         let why = match std::fs::symlink_metadata(&live) {
-            Ok(_) if ordinary(&live) == Some(false) => Some(Why::Damaged),
-            Ok(_) => None,
+            Ok(meta) => match looks(&live) {
+                Some(Looks::Good) => None,
+                Some(Looks::Bad | Looks::Empty) => Some(Why::Damaged),
+                None => {
+                    if !online_only(&meta) {
+                        self.problems
+                            .push(format!("{}: can't be read", live.display()));
+                    }
+                    None
+                }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Some(if self.scrambled_copy(&live, &key) {
                     Why::Replaced
@@ -158,10 +197,11 @@ impl Search {
             self.settled.insert(key, None);
             return;
         };
-        let good = match ordinary(&source) {
-            Some(good) => good,
-            // Too short to judge. Better than nothing if the file is gone.
-            None => why != Why::Damaged,
+        let good = match looks(&source) {
+            Some(Looks::Good) => true,
+            // An empty version is only right for a file that is gone.
+            Some(Looks::Empty) => why != Why::Damaged,
+            Some(Looks::Bad) | None => false,
         };
         // If not, an older snapshot may have a good version.
         if good {
@@ -175,7 +215,12 @@ impl Search {
             return;
         }
         match same_contents(live, source) {
-            Ok(true) => {}
+            // The newest version is what is there now, so there is nothing to do. Unless
+            // the snapshot was taken after the attack.
+            Ok(true) if document_of(&key) == Some(&key) && looks(live) == Some(Looks::Bad) => {}
+            Ok(true) => {
+                self.settled.insert(key, None);
+            }
             Ok(false) => self.add(key, live.into(), source.into(), taken, Why::Asked),
             Err(e) => self.problems.push(format!("{}: {e}", live.display())),
         }
@@ -203,7 +248,7 @@ impl Search {
             .entry(folder.to_path_buf())
             .or_insert_with(|| renamed_copies(folder))
             .get(key)
-            .is_some_and(|c| c.iter().any(|p| ordinary(p) == Some(false)))
+            .is_some_and(|c| c.iter().any(|p| looks(p) == Some(Looks::Bad)))
     }
 }
 

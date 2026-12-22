@@ -276,6 +276,16 @@ impl Scanning {
         added
     }
 
+    /// Scans these files again, for when watch-only mode ends.
+    pub fn scan_again(&self, files: Vec<PathBuf>) {
+        for path in files {
+            self.add(ProgramSeen {
+                path,
+                changed: true,
+            });
+        }
+    }
+
     /// Whether files are waiting or being scanned.
     pub fn is_busy(&self) -> bool {
         let queue = lock(&self.inner.queue);
@@ -289,9 +299,10 @@ impl Scanning {
         s
     }
 
-    /// Accepts the file with this hash, while the service runs.
-    pub fn allow(&self, hash: Hash) {
-        self.inner.scanner().allow(hash);
+    /// Accepts the file with this hash, while the service runs. `false` if it already
+    /// was.
+    pub fn allow(&self, hash: Hash) -> bool {
+        self.inner.scanner().allow(hash)
     }
 
     /// Undoes [`allow`](Self::allow).

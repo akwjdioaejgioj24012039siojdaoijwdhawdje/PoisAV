@@ -16,15 +16,18 @@ pid + Decision ──► Ignore? ──yes──► log only
                watch-only? ──yes──► evidence + "would have" log
                      │
                      ▼
+                  Warn? ──yes──► evidence, left running
+                     │
+                     ▼
    suspend root ─► find children ─► suspend them (repeat until no new ones)
                      │
                      ▼
                capture evidence (JSON)
                      │
-      ┌──────────────┼──────────────────────┐
-      ▼              ▼                      ▼
-    Warn       SuspendAndAsk               Kill
-   resume     stay frozen, emit       terminate tree (children first)
+                     ├──────────────────────┐
+                     ▼                      ▼
+               SuspendAndAsk               Kill
+              stay frozen, emit       terminate tree (children first)
               UserDecisionRequest     ─► autostart cleanup (exact image)
                                       ─► quarantine (encrypted vault)
 ```
@@ -64,7 +67,7 @@ Collected while the tree is frozen, so nothing changes mid-capture. Saved as JSO
 | Decision | Action |
 |---|---|
 | Ignore | Log only. Nothing is suspended or captured. |
-| Warn | Suspend, capture evidence, resume (children first, root last). |
+| Warn | Capture evidence while it runs. Nothing is suspended: a warned program continues anyway, and it can be Explorer, whose descendants are everything the user has open. |
 | SuspendAndAsk | Suspend, capture evidence, leave frozen, emit `UserDecisionRequest { pid, suspended, timeout_secs, on_timeout }`. |
 | Kill | Suspend, capture evidence, terminate the tree, then remediate. |
 
@@ -72,7 +75,7 @@ Collected while the tree is frozen, so nothing changes mid-capture. Saved as JSO
 
 **Killing.** `TerminateProcess` on each member, children first, waiting up to 5 s for each to exit. A process counts as killed only once it is confirmed gone. If the root survives (for example, access denied), the outcome is `Failed` and no cleanup runs.
 
-**If suspension fails.** For Warn and SuspendAndAsk, the outcome is `Failed`. For Kill, PoisAV still tries to terminate.
+**If suspension fails.** For SuspendAndAsk, the outcome is `Failed`. For Kill, PoisAV still tries to terminate.
 
 ## Autostart cleanup
 

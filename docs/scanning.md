@@ -65,7 +65,7 @@ Results are remembered by SHA-256, never by name or date. A file that is only op
 
 - **Quarantine** first stops the program if it is running, with its child processes, as for a decoy (evidence, autostart cleanup, one incident per process). A file that is in use is tried again for a few seconds. The vault checks that the file still has the SHA-256 that was scanned, so one swapped in the meantime isn't taken.
 - **Protected folders** (Windows, Program Files) are never touched, because removing the wrong file there can break the PC.
-- **Watch-only mode**, including the first-install trial, reports and does nothing.
+- **Watch-only mode**, including the first-install trial, reports and does nothing. When it ends, everything reported meanwhile is scanned again and acted on.
 
 Events: 2200 `malware_found`, 2201 `suspicious_file`, then the usual 2100 to 2105. See [logging.md](logging.md).
 

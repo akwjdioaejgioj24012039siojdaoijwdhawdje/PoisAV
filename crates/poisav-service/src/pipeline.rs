@@ -79,6 +79,8 @@ enum Cause<'a> {
     Malware(String, Verdict),
 }
 
+/// How far the times of file events and of process starts may be apart.
+const CLOCK_TOLERANCE_MS: u64 = 2000;
 /// Findings remembered as reported. When full, all are forgotten.
 const MAX_REPORTED: usize = 10_000;
 
@@ -90,6 +92,8 @@ pub struct Pipeline<O, A, Q, V: SignatureVerifier> {
     settings: PipelineSettings,
     accesses: u64,
     dirty: std::collections::BTreeSet<u64>,
+    /// Malware that watch-only mode left alone.
+    left_alone: std::collections::HashSet<PathBuf>,
     /// Files whose finding has been reported.
     reported: std::collections::HashSet<(PathBuf, [u8; 32])>,
     events: Arc<dyn EventSink>,
@@ -119,6 +123,7 @@ where
             settings,
             accesses: 0,
             dirty: Default::default(),
+            left_alone: Default::default(),
             reported: Default::default(),
             events: Arc::new(NullSink),
         }
@@ -153,7 +158,12 @@ where
         }
         let (change, damaged) = (&found.change, &found.damage.damaged);
         let now = self.process_started(change.pid);
-        if now.is_some() && now != found.started {
+        // Windows reuses process ids. The changes were made by the process that had this
+        // one before if the current one started after them.
+        let started_later = now
+            .and_then(poisav_response::filetime_to_unix_ms)
+            .is_some_and(|t| t > unix_ms(change.since) + CLOCK_TOLERANCE_MS);
+        if now.is_some() && (now != found.started || started_later) {
             self.events.write(
                 &Event::new(
                     EventId::DocumentsDamaged,
@@ -242,6 +252,9 @@ where
                 );
             }
         }
+        if watch_only && action != Action::Report && self.left_alone.len() < MAX_REPORTED {
+            self.left_alone.insert(path.clone());
+        }
         if watch_only || action == Action::Report {
             return true;
         }
@@ -259,6 +272,11 @@ where
         let running = self.running(path);
         let mut taken = false;
         for &pid in &running {
+            // Already frozen by an earlier finding. Windows counts suspends, so another
+            // one would keep it frozen after it is resumed.
+            if action == Action::Ask && self.awaits_decision(pid) {
+                continue;
+            }
             let handled = self.respond_to(&Touch {
                 pid,
                 timestamp: SystemTime::now(),
@@ -295,6 +313,19 @@ where
                 last
             }
         }
+    }
+
+    /// Malware found while watch-only mode was on, to be scanned again now that it is
+    /// off.
+    pub fn take_left_alone(&mut self) -> Vec<PathBuf> {
+        self.left_alone.drain().collect()
+    }
+
+    /// Whether this very process is frozen until an administrator decides.
+    fn awaits_decision(&self, pid: u32) -> bool {
+        let started = self.process_started(pid);
+        self.incidents()
+            .any(|i| i.pid == pid && i.process_created == started && i.state.is_pending())
     }
 
     fn quarantined(&self, path: &Path, ok: bool, result: &str) {
@@ -800,7 +831,7 @@ pub fn state_after(outcome: &Outcome) -> State {
     match outcome {
         Outcome::Ignored => State::Logged,
         Outcome::WatchOnly => State::WatchOnly,
-        Outcome::Resumed => State::Warned,
+        Outcome::Warned | Outcome::Resumed => State::Warned,
         Outcome::AwaitingUser => State::AwaitingUser,
         Outcome::Killed => State::Killed,
         Outcome::Refused { .. } => State::Refused,

@@ -41,7 +41,7 @@ An incident's state is one of:
 |---|---|
 | `logged` | Ignore: allowlisted, logged only |
 | `watch_only` | watch-only mode: what would have happened was logged |
-| `warned` | frozen for evidence, then resumed |
+| `warned` | evidence saved, left running |
 | `awaiting_user` | frozen, waiting for `poisav decide` |
 | `timed_out_suspended` | nobody answered in time; still frozen (the default) |
 | `resumed` | resumed by an administrator, or after the timeout if so configured |

@@ -142,9 +142,65 @@ fn a_file_asked_for_by_name_only_has_to_differ() {
     disk.snapshot();
     disk.write("notes.xyz", &text("two"));
     disk.snapshot();
+    let found = |n: usize| -> Vec<(Why, u64)> {
+        let found = find(&file, &disk.snapshots[..n]).documents;
+        found.iter().map(|d| (d.why, d.from_unix_ms)).collect()
+    };
+    assert_eq!(found(2), [], "it is the newest version");
+    assert_eq!(found(1), [(Why::Asked, 1000)], "without the newest");
+}
+
+#[test]
+fn a_damaged_file_asked_for_by_name_comes_from_before_the_attack() {
+    let mut disk = Disk::new();
+    let file = disk.write("a.docx", &text("good"));
+    disk.snapshot();
+    disk.write("a.docx", &noise(1));
+    disk.snapshot();
     let found = find(&file, &disk.snapshots).documents;
     assert_eq!(found.len(), 1);
-    assert_eq!((found[0].why, found[0].from_unix_ms), (Why::Asked, 1000));
+    assert_eq!(found[0].from_unix_ms, 1000);
+}
+
+#[test]
+fn emptied_and_cut_off_documents_are_damaged() {
+    let mut disk = Disk::new();
+    for name in ["cut.docx", "empty.docx", "edited.txt", "was-empty.txt"] {
+        disk.write(name, &text(name));
+    }
+    disk.write("short.txt", b"PIN 1234");
+    disk.write("was-empty.txt", b"");
+    disk.snapshot();
+    disk.write("cut.docx", &[0; 20]);
+    disk.write("empty.docx", b"");
+    disk.write("edited.txt", b"done");
+    disk.write("short.txt", &noise(2));
+    let damaged = |name: &str| (name.to_string(), Why::Damaged, 1000);
+    assert_eq!(
+        disk.found(),
+        [
+            damaged("cut.docx"),
+            damaged("empty.docx"),
+            damaged("short.txt")
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn files_that_cannot_be_read_are_mentioned() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut disk = Disk::new();
+    let a = disk.write("a.docx", &text("a"));
+    disk.snapshot();
+    let _in_use = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&a)
+        .unwrap();
+    let found = find(&disk.docs(), &disk.snapshots);
+    assert!(found.documents.is_empty());
+    assert_eq!(found.problems.len(), 1, "{:?}", found.problems);
 }
 
 #[test]

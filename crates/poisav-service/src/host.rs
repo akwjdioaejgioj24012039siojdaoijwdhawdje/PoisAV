@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use poisav_decoys::{DecoyManager, PlantOutcome, Registry};
-use poisav_recovery::keeper::{KeeperOptions, Notice};
+use poisav_recovery::keeper::{self, KeeperOptions, Notice};
 use poisav_recovery::WindowsSnapshots;
 use poisav_response::{
     ProcessOps, Quarantine, Responder, ResponseOptions, StubQuarantine, WindowsAutostarts,
@@ -36,7 +36,7 @@ use crate::events::{Event, EventId, EventLogSink, EventSink};
 use crate::incidents::Level;
 use crate::jsonlog::{JsonLog, Limits};
 use crate::pipe::{PipeServer, SERVICE_PIPE_SDDL};
-use crate::pipeline::{next_incident_id, now_ms, Pipeline, PipelineSettings};
+use crate::pipeline::{next_incident_id, now_ms, unix_ms, Pipeline, PipelineSettings};
 use crate::policy::{watch_only_state, watch_only_update, InstallState, RegistryPolicy};
 use crate::scanning::{ScanSettings, Scanned, Scanning};
 use crate::snapshots::{self, SnapshotThread, SNAPSHOTS_FILE};
@@ -388,7 +388,19 @@ type Running = (Sensor<EtwSource>, Receiver<SensorEvent>);
 /// `shared`) if there is nothing to watch or ETW won't start.
 /// Starts taking snapshots for recovering files, if that is on.
 fn start_snapshots(config: &Config, log: &Arc<Logger>) -> Option<SnapshotThread> {
+    let file = config.data_dir.join(SNAPSHOTS_FILE);
     if config.snapshot_hours == 0 {
+        // Nothing would ever replace the ones taken before.
+        if file.exists() {
+            let to = log.clone();
+            let _ = std::thread::Builder::new()
+                .name("poisav-snapshots".into())
+                .spawn(move || match keeper::delete_all(&WindowsSnapshots, &file) {
+                    Ok(0) => {}
+                    Ok(n) => to.note(&format!("snapshots are off; deleted the {n} from before")),
+                    Err(e) => problem(&to, format!("Old snapshots could not be deleted: {e}")),
+                });
+        }
         return None;
     }
     let options = KeeperOptions {
@@ -396,7 +408,6 @@ fn start_snapshots(config: &Config, log: &Arc<Logger>) -> Option<SnapshotThread>
         every: Duration::from_secs(u64::from(config.snapshot_hours) * 3600),
         kept: config.snapshots_kept,
     };
-    let file = config.data_dir.join(SNAPSHOTS_FILE);
     let to = log.clone();
     let report = move |notice: Notice| match snapshots::event(&notice) {
         Some(e) => to.write(&e),
@@ -668,6 +679,7 @@ pub fn run(
     let mut found: Vec<(Instant, Scanned, u32)> = Vec::new();
     // Incidents whose snapshot is kept.
     let mut pinned: std::collections::HashSet<u64> = Default::default();
+    let mut watched_only = true;
     while !stop.load(Ordering::SeqCst) {
         if shared.reload.swap(false, Ordering::SeqCst) {
             log.note("decoy registry changed; restarting the sensor");
@@ -763,7 +775,12 @@ pub fn run(
             }
         }
         for found in damage_rx.try_iter() {
-            p.handle_damage(&found);
+            let handled = p.handle_damage(&found);
+            // A program that has already exited gets no incident, but its victims need
+            // the snapshot from before it just as much.
+            if let (None, true, Some(s)) = (handled, found.damage.is_attack(), &shared.snapshots) {
+                s.incident(unix_ms(found.change.since));
+            }
         }
         let now = Instant::now();
         found.extend(scan_rx.try_iter().map(|s| (now, s, 1)));
@@ -785,6 +802,12 @@ pub fn run(
         }
         p.tick(now_ms());
         update_watch_only(&config, installed, &clock, &shared, &mut p, &log);
+        if watched_only && !p.watch_only() {
+            if let Some(s) = &shared.scanner {
+                s.scan_again(p.take_left_alone());
+            }
+        }
+        watched_only = p.watch_only();
         for e in p.flush() {
             problem(&log, e);
         }

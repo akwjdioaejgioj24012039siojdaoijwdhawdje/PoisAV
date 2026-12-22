@@ -349,6 +349,7 @@ fn damage(pid: u32, started: u64, n: usize) -> Inspection {
             tid: pid + 1,
             changed: 10,
             documents: documents.clone(),
+            since: SystemTime::now(),
             timestamp: SystemTime::now(),
         },
         started: Some(started),
@@ -759,6 +760,27 @@ fn a_frozen_program_can_still_be_resumed_after_switching_to_watch_only() {
 }
 
 #[test]
+fn a_process_that_started_after_the_damage_is_not_blamed_for_it() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    let filetime = |t: SystemTime| {
+        let since_1970 = t.duration_since(std::time::UNIX_EPOCH).unwrap();
+        11_644_473_600 * 10_000_000 + since_1970.as_nanos() as u64 / 100
+    };
+    let now = SystemTime::now();
+    // It got the id of the program that changed the first documents.
+    f.os.add(2000, 1000, RANSOM, filetime(now));
+    let mut found = damage(2000, filetime(now), 6);
+    found.change.since = now - Duration::from_secs(5);
+    assert_eq!(f.pipeline.handle_damage(&found), None);
+    assert_eq!(f.os.suspended(2000), 0);
+    assert_eq!(f.events.codes(), vec![2001]);
+    // Within what the clocks can differ, it is the same process.
+    found.change.since = now - Duration::from_secs(1);
+    assert!(f.pipeline.handle_damage(&found).is_some());
+    assert_eq!(f.os.suspended(2000), 1);
+}
+
+#[test]
 fn a_program_that_exited_is_recorded_without_acting() {
     let mut f = fixture(false, TimeoutAction::StaySuspended);
     // pid 7777 isn't in the process table: it has already exited.
@@ -1094,4 +1116,23 @@ fn watch_only_reports_malware_and_does_nothing() {
     assert!(f.os.alive(2000));
     assert!(f.quarantined.0.lock().unwrap().is_empty());
     assert_eq!(f.events.codes(), vec![2200, 4000]);
+    // When the trial ends it is scanned again, and stopped.
+    f.pipeline.set_watch_only(false);
+    assert_eq!(f.pipeline.take_left_alone(), [PathBuf::from(RANSOM)]);
+    assert!(f.pipeline.take_left_alone().is_empty());
+}
+
+#[test]
+fn a_frozen_program_is_not_frozen_twice() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, SIGNED_IN_APPDATA, 20);
+    let found = scanned(SIGNED_IN_APPDATA, Confidence::Known);
+    // Frozen a day ago for damaging documents, and nobody has decided yet.
+    let mut before = damage(2000, 20, 6);
+    before.change.timestamp = SystemTime::now() - Duration::from_secs(24 * 3600);
+    f.pipeline.handle_damage(&before).unwrap();
+    assert_eq!(f.os.suspended(2000), 1);
+    assert!(f.pipeline.handle_scan(&found, false));
+    assert_eq!(f.os.suspended(2000), 1);
+    assert_eq!(f.pipeline.incidents().count(), 1);
 }

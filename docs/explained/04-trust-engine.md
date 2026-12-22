@@ -94,7 +94,7 @@ What the attacker can't easily do, without administrator rights, is put that cop
 PoisAV has four possible responses, from mildest to strongest:
 
 - **Ignore**: write it in the log and do nothing.
-- **Warn**: freeze the program just long enough to record evidence, then let it carry on, and log a warning.
+- **Warn**: record evidence and log a warning, but don't freeze the program.
 - **Suspend and ask**: freeze the program instantly, then ask the user whether to let it continue or stop it. A frozen program can't do any more damage, but nothing is lost if it turns out to be innocent.
 - **Kill**: stop the program at once.
 

@@ -8,7 +8,7 @@ It is on by default (`watch_documents = true` in `config.toml`) and works with o
 
 1. **Counting** (`crates/poisav-sensor-etw/src/changes.rs`). The file sensor already receives every open, write, rename and delete on the PC. For each process, `ChangeTracker` counts how many *different* documents it changed. A document is a file with one of about 50 common extensions, such as `.docx`, `.pdf`, `.jpg` or `.zip`. Added suffixes are looked past, so `report.docx.locked` counts as `report.docx`.
 2. **When to look.** At 10 changed documents, the process gets a closer look. If its files are fine, the next look comes after 20 more, then 40, 80 and from then on every 160, so a backup of thousands of files costs little. After a minute without a look it starts at 10 again. Changes add up as long as the process changes something at least every 10 minutes, so going slowly doesn't avoid it.
-3. **Looking** (`crates/poisav-service/src/damage.rs`). PoisAV reads the first 4 KB of the latest 16 documents, and of any copies with a suffix added to the name. A file passes if it starts like a known file type or is readable text. Encrypted data does neither: about one byte in nine is a control character, while text has almost none.
+3. **Looking** (`crates/poisav-service/src/damage.rs`). PoisAV reads the first 4 KB of the latest 16 documents. For one that is gone or emptied, it reads the copies with a suffix added to the name instead; next to an intact document, a scrambled copy may be an encrypted backup. A file passes if it starts like a known file type or is readable text. Encrypted data does neither: about one byte in nine is a control character, while text has almost none. A video, archive or PDF that is all zeros isn't judged, because downloads reserve their space first.
 4. **Acting.** If at least 5 no longer look like documents, the decision table gets a `Damage` access.
 
 | Program | Decision |
@@ -33,6 +33,7 @@ Only the first 4 KB of changed documents are read, only in memory, and only to a
 - **A few files are lost first.** The first look comes after 10 documents.
 - **It looks only at the start of a file.** Ransomware that leaves the first 4 KB alone, puts a believable header in front, or writes its output as text (such as Base64) passes.
 - **Completely new names.** If a file is replaced by one with an unrelated name, there is nothing to compare, so it isn't counted as damaged.
+- **Wiped videos and archives.** Files of these types that are overwritten with zeros pass, because they look like unfinished downloads.
 - **One process at a time.** Work spread over many short-lived processes is counted separately for each.
 - **Other file types.** Source code, databases without a common extension and similar files aren't watched.
 - **False alarms are not measured yet.** A program that encrypts many documents on purpose, keeping their names, looks the same as ransomware and will be frozen.

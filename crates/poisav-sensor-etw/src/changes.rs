@@ -64,6 +64,8 @@ pub struct MassChange {
     /// The latest of them (normalized paths, original names without any suffix
     /// that was added), newest last.
     pub documents: Vec<PathBuf>,
+    /// When the first of the listed ones was changed.
+    pub since: SystemTime,
     /// When the latest change happened.
     pub timestamp: SystemTime,
 }
@@ -79,7 +81,7 @@ struct Open {
 struct Activity {
     seen: HashSet<String>,
     changed: usize,
-    latest: VecDeque<String>,
+    latest: VecDeque<(String, SystemTime)>,
     since_check: usize,
     next_check: usize,
     last_check: Option<SystemTime>,
@@ -243,7 +245,7 @@ impl ChangeTracker {
         activity.seen.insert(document.clone());
         activity.changed += 1;
         activity.since_check += 1;
-        activity.latest.push_back(document);
+        activity.latest.push_back((document, now));
         if activity.latest.len() > self.options.listed {
             activity.latest.pop_front();
         }
@@ -264,7 +266,8 @@ impl ChangeTracker {
             pid,
             tid: header.tid,
             changed: activity.changed,
-            documents: activity.latest.iter().map(PathBuf::from).collect(),
+            documents: activity.latest.iter().map(|(d, _)| d.into()).collect(),
+            since: activity.latest.front().map_or(now, |(_, at)| *at),
             timestamp: now,
         })
     }
@@ -349,6 +352,10 @@ mod tests {
         }
         let got = change(&mut t, 100, 9, 9, "Report 9.docx").unwrap();
         assert_eq!((got.pid, got.changed, got.documents.len()), (100, 10, 10));
+        assert_eq!(
+            got.timestamp.duration_since(got.since).unwrap().as_secs(),
+            9
+        );
         assert_eq!(
             got.documents[9],
             PathBuf::from(r"c:\users\pois\documents\report 9.docx")

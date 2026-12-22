@@ -101,9 +101,26 @@ pub fn looks_ordinary(head: &[u8]) -> Option<bool> {
     Some(known || is_text(head))
 }
 
+/// File types that are often downloaded, and that programs reserve space for first: the
+/// file is all zeros until its start has arrived.
+const DOWNLOADED_EXTENSIONS: &[&str] = &[
+    "7z", "avi", "epub", "flac", "gz", "mkv", "mov", "mp3", "mp4", "ogg", "pdf", "rar", "wav",
+    "zip",
+];
+
+/// Whether this may be a download whose start hasn't arrived yet, rather than a file
+/// that was wiped.
+pub fn may_be_unfinished(path: &Path, head: &[u8]) -> bool {
+    let path = path.to_string_lossy().to_lowercase();
+    head.iter().all(|&b| b == 0)
+        && document_of(&path)
+            .and_then(|d| d.rsplit('.').next())
+            .is_some_and(|e| DOWNLOADED_EXTENSIONS.contains(&e))
+}
+
 /// Readable text has almost no control characters; about one byte in nine of
 /// encrypted data is one.
-fn is_text(head: &[u8]) -> bool {
+pub fn is_text(head: &[u8]) -> bool {
     if head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF") {
         return true;
     }

@@ -15,9 +15,9 @@ The service takes a Windows snapshot (Volume Shadow Copy) of the system drive ev
 
 | Setting | Default | |
 |---|---|---|
-| `snapshot_hours` | `6` | hours between snapshots; 0 switches them off |
+| `snapshot_hours` | `6` | hours between snapshots; 0 switches them off and deletes PoisAV's |
 | `snapshots_kept` | `4` | how many are kept per drive, 1 to 32 |
-| `snapshot_drives` | the system drive | for example `['C:', 'D:']`; the drive must be NTFS or ReFS |
+| `snapshot_drives` | the system drive | for example `['C:', 'D:']`; the drive must be NTFS or ReFS. PoisAV's snapshots of a drive that is taken off the list are deleted |
 
 `poisav status` shows how many there are and from when.
 
@@ -37,15 +37,15 @@ For each document in the snapshots, PoisAV looks at the file as it is now:
 | Now | What happens |
 |---|---|
 | looks like a document | nothing |
-| no longer looks like one | the good version is put back |
+| no longer looks like one, or is empty while the snapshot has contents | the good version is put back |
 | gone, with a scrambled copy such as `plan.docx.locked` next to it | the good version is put back |
 | gone without a trace | only counted, because someone may have deleted or moved it; `--deleted` includes it |
 
-"Looks like a document" is the same check that recognises the attack ([document-damage.md](document-damage.md)). The good version is taken from the newest snapshot in which the file passes it, so a snapshot taken during the attack does no harm.
+"Looks like a document" is the same check that recognises the attack ([document-damage.md](document-damage.md)). The good version is taken from the newest snapshot in which the file passes it, so a snapshot taken during the attack does no harm. Files that can't be read are named in the output, except those that are only online.
 
 **Nothing is overwritten.** A damaged file keeps its contents and gets `.damaged` added to its name. Scrambled copies are left alone too. Delete them when you are sure that you don't need them; some ransomware can be decrypted later.
 
-A single file named on the command line is put back if it differs in any way from the snapshot. `--skip-newest 1` ignores the newest snapshot, to reach an older version.
+A single file named on the command line is put back if it differs in any way from the newest snapshot. `--skip-newest 1` ignores that snapshot, to reach an older version.
 
 It also works while the service is stopped, and with snapshots that something else made.
 

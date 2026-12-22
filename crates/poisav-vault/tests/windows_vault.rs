@@ -82,6 +82,16 @@ fn locked_original_is_kept_encrypted_and_recorded() {
         v.decrypt(&item.id).unwrap(),
         b"MZ pretend this program is running"
     );
+    // For the response engine that is a failure, so it is tried again, and tries by
+    // exact contents leave no copies behind.
+    let q: &dyn poisav_response::quarantine::Quarantine = &v;
+    assert!(q.quarantine(&original, "test").is_err());
+    let copies = v.list().unwrap().len();
+    let hash = v.get(&item.id).unwrap().sha256;
+    let hash: [u8; 32] =
+        std::array::from_fn(|i| u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap());
+    assert!(q.quarantine_exact(&original, &hash, "test").is_err());
+    assert_eq!(v.list().unwrap().len(), copies);
     drop(lock);
 }
 

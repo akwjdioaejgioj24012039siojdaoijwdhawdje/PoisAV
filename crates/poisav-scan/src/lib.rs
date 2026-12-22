@@ -143,12 +143,12 @@ impl Scanner {
         self.max_bytes = max;
     }
 
-    /// Accepts the file with this hash from now on.
-    pub fn allow(&self, hash: Hash) {
+    /// Accepts the file with this hash from now on. `false` if it already was.
+    pub fn allow(&self, hash: Hash) -> bool {
         self.allowed
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(hash);
+            .insert(hash)
     }
 
     /// Undoes [`allow`](Self::allow).
