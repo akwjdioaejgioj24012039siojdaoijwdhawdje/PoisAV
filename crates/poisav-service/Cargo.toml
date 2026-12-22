@@ -16,6 +16,7 @@ path = "src/main.rs"
 ctrlc = "3"
 poisav-decoys = { path = "../poisav-decoys" }
 poisav-response = { path = "../poisav-response" }
+poisav-scan = { path = "../poisav-scan" }
 poisav-sensor-etw = { path = "../poisav-sensor-etw" }
 poisav-trust = { path = "../poisav-trust" }
 poisav-vault = { path = "../poisav-vault" }

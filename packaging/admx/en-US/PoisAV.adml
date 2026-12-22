@@ -42,6 +42,17 @@ Disabled or not configured: PoisAV removes them.</string>
 
       <string id="LogRetentionDays">Keep JSON logs for</string>
       <string id="LogRetentionDays_Help">How many days to keep the JSON-lines logs in %ProgramData%\PoisAV\Logs. Older files are deleted. The default is 30 days. The Windows Event Log keeps its own copy under its own size rules.</string>
+
+      <string id="ScanPrograms">Check programs against known malware</string>
+      <string id="ScanPrograms_Help">PoisAV checks programs and scripts that appear, change or are opened against its hash lists and YARA rules in %ProgramData%\PoisAV\Rules. Nothing is sent to the internet.
+
+Enabled or not configured: programs are checked.
+Disabled: they are not. Decoys and damaged-document detection still work.</string>
+
+      <string id="ClamdPort">Use ClamAV</string>
+      <string id="ClamdPort_Help">The port on which the ClamAV daemon (clamd) listens on this computer, usually 3310. PoisAV then also asks ClamAV about each program. ClamAV has to be installed separately, in Program Files, and needs its own updates (freshclam).
+
+0 or not configured: ClamAV is not used.</string>
     </stringTable>
     <presentationTable>
       <presentation id="WatchOnlyDays">
@@ -57,6 +68,9 @@ Disabled or not configured: PoisAV removes them.</string>
       </presentation>
       <presentation id="LogRetentionDays">
         <decimalTextBox refId="LogRetentionDays_Value" defaultValue="30">Days:</decimalTextBox>
+      </presentation>
+      <presentation id="ClamdPort">
+        <decimalTextBox refId="ClamdPort_Value" defaultValue="3310">Port:</decimalTextBox>
       </presentation>
     </presentationTable>
   </resources>

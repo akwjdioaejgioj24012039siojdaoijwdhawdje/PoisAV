@@ -72,6 +72,7 @@ pub fn run(vault: &VaultArgs, command: QuarantineCommand) -> Result<ExitCode, St
                 println!("{}", i.id);
                 println!("  from      {}", i.original_path.display());
                 println!("  sha256    {}", i.sha256);
+                println!("  look up   {}", crate::scan::virustotal(&i.sha256));
                 println!("  size      {} bytes", i.size);
                 println!("  when      {} (unix ms)", i.quarantined_at_unix_ms);
                 println!("  reason    {}", i.reason);
@@ -83,6 +84,7 @@ pub fn run(vault: &VaultArgs, command: QuarantineCommand) -> Result<ExitCode, St
                 .restore(&id, to.as_deref(), force)
                 .map_err(|e| e.to_string())?;
             println!("Restored {id} to {} (SHA-256 verified)", path.display());
+            println!("If PoisAV's scanner had put it there, it may take it again. `poisav quarantine --service restore <ID>` tells the scanner to accept the file.");
         }
         QuarantineCommand::Delete { id } => {
             v.delete(&id).map_err(|e| e.to_string())?;

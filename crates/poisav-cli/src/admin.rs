@@ -146,6 +146,21 @@ pub fn status(pipe: &str, json: bool) -> Result<ExitCode, String> {
     if s.lost_events > 0 {
         println!("  ETW lost       {} events/buffers", s.lost_events);
     }
+    match &s.scanner {
+        Some(scan) => {
+            println!(
+                "  scanner        {} hashes, {} YARA rules, {} files scanned, {} waiting",
+                scan.hashes, scan.yara_rules, scan.scanned, scan.waiting
+            );
+            if let Some(c) = &scan.clamd {
+                println!("  ClamAV         {c}");
+            }
+            for p in &scan.problems {
+                println!("                 problem: {p}");
+            }
+        }
+        None => println!("  scanner        off"),
+    }
     println!("  accesses       {}", s.accesses);
     println!("  incidents      {}", s.incidents);
     if s.pending.is_empty() {
@@ -251,6 +266,10 @@ pub fn quarantine_list(pipe: &str) -> Result<ExitCode, String> {
         println!("{}", i["id"].as_str().unwrap_or("?"));
         println!("  from      {}", i["original_path"].as_str().unwrap_or("?"));
         println!("  sha256    {}", i["sha256"].as_str().unwrap_or("?"));
+        println!(
+            "  look up   {}",
+            crate::scan::virustotal(i["sha256"].as_str().unwrap_or("?"))
+        );
         println!("  reason    {}", i["reason"].as_str().unwrap_or("?"));
     }
     Ok(ExitCode::SUCCESS)
@@ -334,6 +353,12 @@ log_max_total_mb = 200
 report_opens = false
 # Also freeze programs that damage many ordinary documents, not only decoys.
 watch_documents = true
+# Check programs and scripts that appear, change or start against known malware.
+scan_programs = true
+# How much of a large file is searched, in MB. The rest is only hashed.
+scan_max_mb = 100
+# Also ask ClamAV, if its daemon runs on this computer (see docs/scanning.md).
+# clamd_port = 3310
 # How long a "suspend and ask" waits for `poisav decide`, in seconds.
 ask_timeout_secs = 120
 # What happens when nobody answers: "stay_suspended" or "resume".
@@ -348,6 +373,7 @@ max_incidents = 1000
 # evidence_dir = "Evidence"
 # undo_dir = "Undo"
 # log_dir = "Logs"
+# rules_dir = "Rules"
 # allowlist = "allowlist.toml"
 # extra_allowlist = "extra-allowlist.toml"
 "#;

@@ -12,12 +12,14 @@ use poisav_response::{
     AutostartEntry, AutostartLocation, AutostartStore, Guard, Hive, OsError, ProcessEntry,
     ProcessOps, Quarantine, Responder, ResponseOptions, TcpConnection, TimeoutAction, Undo,
 };
+use poisav_scan::{Confidence, Finding};
 use poisav_sensor_etw::{AccessKind, DecoyAccess, MassChange};
 use poisav_service::api::{self, Context, Request, Shared};
 use poisav_service::damage::{Damage, Inspection};
 use poisav_service::events::{Event, MemorySink};
 use poisav_service::incidents::{Level, Observation, State};
 use poisav_service::pipeline::{next_incident_id, Choice, Pipeline, PipelineSettings};
+use poisav_service::scanning::Scanned;
 use poisav_trust::{
     Allowlist, Locations, SignatureSource, SignatureStatus, SignatureVerifier, TrustEngine,
 };
@@ -203,15 +205,31 @@ impl AutostartStore for FakeAutostarts {
 
 /// Records what was quarantined.
 #[derive(Clone, Default)]
-struct Recorder(Arc<Mutex<Vec<(PathBuf, String)>>>);
+struct Recorder(
+    Arc<Mutex<Vec<(PathBuf, String)>>>,
+    /// Set to make it fail.
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl Quarantine for Recorder {
     fn quarantine(&self, image: &Path, reason: &str) -> Result<String, String> {
+        if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("in use".into());
+        }
         self.0
             .lock()
             .unwrap()
             .push((image.to_path_buf(), reason.to_string()));
         Ok("recorded".into())
+    }
+    fn quarantine_exact(
+        &self,
+        file: &Path,
+        sha256: &[u8; 32],
+        reason: &str,
+    ) -> Result<String, String> {
+        assert_eq!(sha256, &[7; 32]);
+        self.quarantine(file, &format!("exact: {reason}"))
     }
 }
 
@@ -221,7 +239,10 @@ struct FakeSigner;
 impl SignatureVerifier for FakeSigner {
     fn verify(&self, path: &Path) -> SignatureStatus {
         let p = path.to_string_lossy().to_ascii_lowercase();
-        if p.starts_with(r"c:\windows\") || p.starts_with(r"c:\program files\") {
+        if p.starts_with(r"c:\windows\")
+            || p.starts_with(r"c:\program files\")
+            || p == SIGNED_IN_APPDATA.to_ascii_lowercase()
+        {
             SignatureStatus::Signed {
                 signer: "Test Publisher".into(),
                 source: SignatureSource::Embedded,
@@ -237,6 +258,7 @@ impl SignatureVerifier for FakeSigner {
 
 const EXPLORER: &str = r"C:\Windows\explorer.exe";
 const RANSOM: &str = r"C:\Users\user\Downloads\invoice.exe";
+const SIGNED_IN_APPDATA: &str = r"C:\Users\user\AppData\Local\Chat\chat.exe";
 const EDITOR: &str = r"C:\Program Files\Editor\editor.exe";
 
 type TestPipeline = Pipeline<SharedOs, FakeAutostarts, Recorder, FakeSigner>;
@@ -940,4 +962,136 @@ fn watch_only_reports_what_it_would_have_done_and_nothing_else() {
     assert_eq!(would.fields["decision"], "kill");
     assert!(would.message.contains("Nothing was done"));
     assert!(would.message.contains("allowlist"));
+}
+
+// ---------- known malware ----------
+
+fn scanned(path: &str, confidence: Confidence) -> Scanned {
+    Scanned {
+        path: PathBuf::from(path),
+        sha256: [7; 32],
+        finding: Finding {
+            engine: "hash list".into(),
+            name: "Test.Malware".into(),
+            confidence,
+            description: None,
+        },
+    }
+}
+
+#[test]
+fn running_malware_is_killed_with_its_children_and_quarantined() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    f.os.add(2001, 2000, r"C:\Windows\System32\cmd.exe", 21);
+    f.os.add(3000, 1000, EDITOR, 22);
+    // The sensor reports paths in lower case.
+    let settled = f
+        .pipeline
+        .handle_scan(&scanned(&RANSOM.to_lowercase(), Confidence::Exact), false);
+    assert!(settled);
+    assert!(!f.os.alive(2000) && !f.os.alive(2001));
+    assert!(f.os.alive(3000));
+    assert_eq!(f.quarantined.0.lock().unwrap().len(), 1, "once, not twice");
+    assert_eq!(f.events.codes(), vec![2200, 2100, 2101, 2103, 2105]);
+    let inc = f.pipeline.incidents().next().unwrap();
+    assert_eq!(inc.state, State::Killed);
+    assert!(inc.deciding_reason.contains("Test.Malware"), "{inc:?}");
+    assert_eq!(inc.distinct_decoys, 0);
+}
+
+#[test]
+fn malware_that_does_not_run_is_quarantined_by_its_exact_contents() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    assert!(f
+        .pipeline
+        .handle_scan(&scanned(RANSOM, Confidence::Known), false));
+    let q = f.quarantined.0.lock().unwrap().clone();
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].0, PathBuf::from(RANSOM));
+    assert!(
+        q[0].1.contains("Test.Malware") && q[0].1.starts_with("exact"),
+        "{q:?}"
+    );
+    assert_eq!(f.events.codes(), vec![2200, 2105]);
+    assert_eq!(f.pipeline.incidents().count(), 0);
+}
+
+#[test]
+fn malware_that_cannot_be_quarantined_yet_is_tried_again_quietly() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    // A real file, so it is still there after quarantine failed.
+    let file = f.evidence.path().join("evil.exe");
+    std::fs::write(&file, "x").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    f.quarantined
+        .1
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let found = scanned(&path, Confidence::Exact);
+    assert!(!f.pipeline.handle_scan(&found, false));
+    assert!(!f.pipeline.handle_scan(&found, false));
+    assert_eq!(f.events.codes(), vec![2200], "reported once");
+    // It started in the meantime: now it is stopped.
+    f.os.add(2000, 1000, &path, 20);
+    assert!(f.pipeline.handle_scan(&found, false) || !f.os.alive(2000));
+    assert!(!f.os.alive(2000));
+    // The last try says that it is still there.
+    assert!(f.pipeline.handle_scan(&found, true));
+    let last = f.events.events().pop().unwrap();
+    assert_eq!((last.id.code(), &last.fields["ok"]), (2105, &false.into()));
+}
+
+#[test]
+fn nothing_in_a_protected_folder_is_touched_by_a_finding() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(3000, 1000, EDITOR, 22);
+    assert!(f
+        .pipeline
+        .handle_scan(&scanned(EDITOR, Confidence::Exact), false));
+    assert!(f.os.alive(3000));
+    assert!(f.quarantined.0.lock().unwrap().is_empty());
+    assert_eq!(f.events.codes(), vec![2200]);
+    assert!(f.events.events()[0].message.contains("left alone"));
+}
+
+#[test]
+fn something_suspicious_is_reported_once() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    for _ in 0..3 {
+        assert!(f
+            .pipeline
+            .handle_scan(&scanned(RANSOM, Confidence::Suspicious), false));
+    }
+    assert!(f.os.alive(2000) && f.os.suspended(2000) == 0);
+    assert_eq!(f.events.codes(), vec![2201]);
+}
+
+#[test]
+fn a_signed_program_a_signature_matches_is_frozen_and_not_removed() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, SIGNED_IN_APPDATA, 20);
+    assert!(f
+        .pipeline
+        .handle_scan(&scanned(SIGNED_IN_APPDATA, Confidence::Known), false));
+    assert!(f.os.alive(2000));
+    assert_eq!(f.os.suspended(2000), 1);
+    assert!(f.quarantined.0.lock().unwrap().is_empty());
+    let id = f.pipeline.incidents().next().unwrap().id;
+    f.pipeline.decide(id, Choice::Kill).unwrap();
+    assert_eq!(f.quarantined.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn watch_only_reports_malware_and_does_nothing() {
+    let mut f = fixture(true, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    for _ in 0..2 {
+        assert!(f
+            .pipeline
+            .handle_scan(&scanned(RANSOM, Confidence::Exact), false));
+    }
+    assert!(f.os.alive(2000));
+    assert!(f.quarantined.0.lock().unwrap().is_empty());
+    assert_eq!(f.events.codes(), vec![2200, 4000]);
 }

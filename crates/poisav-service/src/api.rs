@@ -24,6 +24,7 @@ use crate::events::{Event, EventId, EventSink};
 use crate::incidents::{Incident, Level, State};
 use crate::pipeline::{Choice, Pipeline};
 use crate::policy::WatchOnlyState;
+use crate::scanning::{ScannerStatus, Scanning};
 
 /// Requests larger than this are refused.
 pub const MAX_REQUEST: usize = 64 * 1024;
@@ -169,6 +170,9 @@ pub struct Status {
     pub incidents: usize,
     /// Incidents waiting for an administrator.
     pub pending: Vec<u64>,
+    /// The known-malware scanner, if it is on.
+    #[serde(default)]
+    pub scanner: Option<ScannerStatus>,
     /// The data folder.
     pub data_dir: PathBuf,
 }
@@ -241,6 +245,8 @@ pub struct Shared {
     pub settings: Mutex<Vec<SettingView>>,
     /// Problems applying policy or config.
     pub settings_warnings: Mutex<Vec<String>>,
+    /// The known-malware scanner, if it is on.
+    pub scanner: Option<Scanning>,
 }
 
 /// Everything a request handler needs besides the pipeline.
@@ -329,6 +335,7 @@ where
                     .filter(|i| i.state.is_pending())
                     .map(|i| i.id)
                     .collect(),
+                scanner: s.scanner.as_ref().map(Scanning::status),
                 data_dir: ctx.data_dir.to_path_buf(),
             };
             to_json(&status)
@@ -365,9 +372,38 @@ where
             to_json(&items)
         }
         Request::QuarantineRestore { id, to, force } => {
-            let path = (ctx.vault)()?
-                .restore(&id, to.as_deref(), force)
-                .map_err(|e| e.to_string())?;
+            let vault = (ctx.vault)()?;
+            let item = vault.get(&id).map_err(|e| e.to_string())?;
+            // Accept the file first, or the scanner takes it away again at once.
+            let accept = ctx
+                .shared
+                .scanner
+                .as_ref()
+                .zip(poisav_scan::parse_sha256(&item.sha256));
+            if let Some((scanner, hash)) = accept {
+                scanner.allow(hash);
+            }
+            let path = match vault.restore(&id, to.as_deref(), force) {
+                Ok(path) => path,
+                Err(e) => {
+                    if let Some((scanner, hash)) = accept {
+                        scanner.disallow(&hash);
+                    }
+                    return Err(e.to_string());
+                }
+            };
+            if let Some((scanner, hash)) = accept {
+                let note = format!("restored to {}", path.display());
+                if let Err(e) = scanner.remember_allowed(&hash, &note) {
+                    ctx.events.write(&Event::new(
+                        EventId::ServiceProblem,
+                        format!(
+                            "{} was restored, but writing that down failed ({e}), so the scanner may take it again after a restart.",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
             Ok(json!({ "id": id, "restored_to": path }))
         }
         Request::DecoysPlant { dir, count } => {

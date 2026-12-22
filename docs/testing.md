@@ -43,6 +43,7 @@ It works through the files in name order and prints each step as `<unix ms> <ver
 | `e2e_encrypt_is_stopped_within_a_second` | runs `--mode encrypt --delay-ms 50`, then `--undo` once the pipeline has stopped | the same, and after the undo every ordinary file is byte-for-byte as it was |
 | `e2e_encrypt_without_decoys_is_frozen` | runs `--mode encrypt --delay-ms 50` in a folder with no decoys | event 2102 within 30 s; the simulator changes nothing more afterwards; fewer than half the files are lost; after the undo every file is as it was |
 | `e2e_copying_and_zipping_documents_is_left_alone` | copies, zips and renames 60 documents with PowerShell | no event 2000, 2001 or 2100 |
+| `e2e_known_malware_is_stopped_and_quarantined` | starts a harmless program, then lists its hash as malware; later another program renames a second copy to `.exe` | event 2200; the running copy is killed and quarantined; the second one is quarantined too; a harmless program next to it stays |
 | `e2e_normal_activity_is_not_treated_as_an_attack` | lists the folder with `dir` and PowerShell (including the Shell namespace Explorer uses), reads each decoy's attributes with `attrib`, runs a Microsoft Defender custom scan (`MpCmdRun -Scan -ScanType 3 -File <dir>`, if Defender is installed), and checks the decoys are marked not-content-indexed so Windows Search skips them | no event 2101–2105 or 4000, and any incident is only *warn* or *ignore* |
 
 Each attack test prints a metrics line:

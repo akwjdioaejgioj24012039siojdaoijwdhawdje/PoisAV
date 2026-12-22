@@ -12,13 +12,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use poisav_response::{
     AutostartStore, Outcome, ProcessOps, Quarantine, Responder, ResponseReport, TimeoutAction,
 };
+use poisav_scan::Confidence;
 use poisav_sensor_etw::{AccessKind, DecoyAccess};
-use poisav_trust::{Access, SignatureVerifier, TrustEngine};
+use poisav_trust::{Access, SignatureStatus, SignatureVerifier, TrustEngine, Verdict};
 use serde::{Deserialize, Serialize};
 
 use crate::damage::Inspection;
 use crate::events::{Event, EventId, EventSink, NullSink};
 use crate::incidents::{Incident, IncidentLog, Level, Observation, Sighting, State};
+use crate::scanning::{action_for, Action, Scanned};
 
 /// The trust engine as the pipeline and the responder share it.
 pub type SharedTrust<V> = Arc<TrustEngine<V>>;
@@ -63,14 +65,22 @@ pub struct Handled {
     pub outcome: Option<Outcome>,
 }
 
-/// What a process did, from either detector.
+/// What a process did or is, from any of the detectors.
 struct Touch<'a> {
     pid: u32,
     timestamp: SystemTime,
-    access: Access,
-    decoy: Option<&'a Path>,
-    damaged: &'a [PathBuf],
+    cause: Cause<'a>,
 }
+
+enum Cause<'a> {
+    Decoy(Access, &'a Path),
+    Damage(&'a [PathBuf]),
+    /// Known malware, described, with what to do about it.
+    Malware(String, Verdict),
+}
+
+/// Findings remembered as reported. When full, all are forgotten.
+const MAX_REPORTED: usize = 10_000;
 
 /// The pipeline. One per service.
 pub struct Pipeline<O, A, Q, V: SignatureVerifier> {
@@ -80,6 +90,8 @@ pub struct Pipeline<O, A, Q, V: SignatureVerifier> {
     settings: PipelineSettings,
     accesses: u64,
     dirty: std::collections::BTreeSet<u64>,
+    /// Files whose finding has been reported.
+    reported: std::collections::HashSet<(PathBuf, [u8; 32])>,
     events: Arc<dyn EventSink>,
 }
 
@@ -107,6 +119,7 @@ where
             settings,
             accesses: 0,
             dirty: Default::default(),
+            reported: Default::default(),
             events: Arc::new(NullSink),
         }
     }
@@ -123,9 +136,7 @@ where
         self.respond_to(&Touch {
             pid: event.pid,
             timestamp: event.timestamp,
-            access: access_of(event.kind),
-            decoy: Some(&event.path),
-            damaged: &[],
+            cause: Cause::Decoy(access_of(event.kind), &event.path),
         })
     }
 
@@ -160,10 +171,158 @@ where
         Some(self.respond_to(&Touch {
             pid: change.pid,
             timestamp: change.timestamp,
-            access: Access::Damage,
-            decoy: None,
-            damaged,
+            cause: Cause::Damage(damaged),
         }))
+    }
+
+    /// Acts on something the scanner found in a file. `false` if it isn't dealt with
+    /// yet and this should be called again shortly: the file may be in use, or about
+    /// to start. `last` says that this is the last time.
+    pub fn handle_scan(&mut self, found: &Scanned, last: bool) -> bool {
+        let (path, finding) = (&found.path, &found.finding);
+        let facts = self
+            .trust
+            .evaluate(None, Some(path), None, Access::Open)
+            .facts;
+        let protected = facts.location.as_ref().is_some_and(|l| l.is_protected());
+        let signature = facts.signature.unwrap_or(SignatureStatus::Unsigned);
+        let signed = matches!(signature, SignatureStatus::Signed { .. });
+        let action = action_for(finding.confidence, protected, signed);
+        let watch_only = self.watch_only();
+
+        if self.reported.len() >= MAX_REPORTED {
+            self.reported.clear();
+        }
+        let key = PathBuf::from(path.to_string_lossy().to_lowercase());
+        let first = self.reported.insert((key, found.sha256));
+        if first {
+            let (id, what) = if finding.confidence == Confidence::Suspicious {
+                (EventId::SuspiciousFile, "Suspicious file")
+            } else {
+                (EventId::MalwareFound, "Known malware")
+            };
+            let then = match action {
+                Action::Report if finding.confidence == Confidence::Suspicious => {
+                    " This is a hint, not proof, so nothing was done."
+                }
+                Action::Report => {
+                    " It is in a protected folder, so it was left alone: check whether the program is damaged or the finding is wrong."
+                }
+                Action::Ask => {
+                    " It is validly signed, so it isn't removed: it is frozen when it runs, and an administrator is asked."
+                }
+                Action::Quarantine => "",
+            };
+            self.events.write(
+                &Event::new(
+                    id,
+                    format!("{what}: {} is {finding}.{then}", path.display()),
+                )
+                .field("file", path)
+                .field("sha256", poisav_scan::to_hex(&found.sha256))
+                .field("engine", &finding.engine)
+                .field("name", &finding.name)
+                .field("signature", signature.to_string()),
+            );
+            if watch_only && action != Action::Report {
+                self.events.write(
+                    &Event::new(
+                        EventId::WouldHaveActed,
+                        format!(
+                            "Watch-only: PoisAV would have {} {}. Nothing was done.",
+                            if action == Action::Ask {
+                                "frozen"
+                            } else {
+                                "stopped and quarantined"
+                            },
+                            path.display()
+                        ),
+                    )
+                    .field("file", path),
+                );
+            }
+        }
+        if watch_only || action == Action::Report {
+            return true;
+        }
+
+        let reason = format!("it is known malware: {finding}");
+        let verdict = Verdict {
+            decision: if action == Action::Ask {
+                poisav_trust::Decision::SuspendAndAsk
+            } else {
+                poisav_trust::Decision::Kill
+            },
+            reasons: vec![reason.clone(), format!("the program is {signature}")],
+            deciding_reason: reason.clone(),
+        };
+        let running = self.running(path);
+        let mut taken = false;
+        for &pid in &running {
+            let handled = self.respond_to(&Touch {
+                pid,
+                timestamp: SystemTime::now(),
+                cause: Cause::Malware(format!("known malware ({})", finding.name), verdict.clone()),
+            });
+            taken |= handled.outcome.is_some()
+                && self
+                    .incidents
+                    .get(handled.incident)
+                    .and_then(|i| i.reports.last()?.quarantine.as_deref())
+                    .is_some_and(quarantine_worked);
+        }
+        if action == Action::Ask {
+            return last || !running.is_empty();
+        }
+        if taken {
+            return true;
+        }
+        match self.responder.quarantine().quarantine_exact(
+            path,
+            &found.sha256,
+            &format!("PoisAV's scanner: {reason}"),
+        ) {
+            Ok(q) => {
+                self.quarantined(path, true, &q);
+                true
+            }
+            // Gone, or replaced by another file, which is scanned in its turn.
+            Err(_) if !path.exists() => true,
+            Err(e) => {
+                if last {
+                    self.quarantined(path, false, &e);
+                }
+                last
+            }
+        }
+    }
+
+    fn quarantined(&self, path: &Path, ok: bool, result: &str) {
+        self.events.write(
+            &Event::new(
+                EventId::FileQuarantined,
+                if ok {
+                    format!("Quarantined {}: {result}", path.display())
+                } else {
+                    format!("Could not quarantine {}: {result}", path.display())
+                },
+            )
+            .field("file", path)
+            .field("ok", ok)
+            .field("result", result),
+        );
+    }
+
+    /// Processes running this file.
+    fn running(&self, path: &Path) -> Vec<u32> {
+        let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+        let wanted = lower(path);
+        let os = self.responder.os();
+        os.processes()
+            .into_iter()
+            .map(|p| p.pid)
+            .filter(|&pid| os.image_path(pid).is_some_and(|i| lower(&i) == wanted))
+            .collect()
     }
 
     fn respond_to(&mut self, event: &Touch<'_>) -> Handled {
@@ -171,24 +330,39 @@ where
         let image = os.image_path(event.pid);
         let started = os.creation_time(event.pid);
         let parent = parent_image(os, event.pid);
-        let access = event.access;
-        let what = match event.decoy {
-            Some(_) => "a decoy".to_string(),
-            None => format!("at least {} documents", event.damaged.len()),
+        let evaluate = |access| {
+            self.trust
+                .evaluate(Some(event.pid), image.as_deref(), parent.as_deref(), access)
+                .verdict
         };
-        let verdict = self
-            .trust
-            .evaluate(Some(event.pid), image.as_deref(), parent.as_deref(), access)
-            .verdict;
+        let (did, what, verdict) = match &event.cause {
+            Cause::Decoy(access, _) => {
+                (access.to_string(), "a decoy".to_string(), evaluate(*access))
+            }
+            Cause::Damage(damaged) => (
+                Access::Damage.to_string(),
+                format!("at least {} documents", damaged.len()),
+                evaluate(Access::Damage),
+            ),
+            Cause::Malware(what, verdict) => ("is".to_string(), what.clone(), verdict.clone()),
+        };
+        let (decoy, damaged): (Option<&Path>, &[PathBuf]) = match event.cause {
+            Cause::Decoy(_, decoy) => (Some(decoy), &[]),
+            Cause::Damage(damaged) => (None, damaged),
+            Cause::Malware(..) => (None, &[]),
+        };
         let level = Level::from(verdict.decision);
         let watch_only = self.watch_only();
         let observation = self.incidents.observe(Sighting {
             pid: event.pid,
             started,
             image: image.as_deref(),
-            decoy: event.decoy,
-            damaged: event.damaged,
-            kind: access.to_string(),
+            decoy,
+            damaged,
+            kind: match event.cause {
+                Cause::Malware(..) => "is known malware".into(),
+                _ => did.clone(),
+            },
             level,
             reasons: &verdict.reasons,
             deciding_reason: &verdict.deciding_reason,
@@ -200,41 +374,49 @@ where
         if observation.needs_response() {
             let inc = self.incidents.get(id).expect("just observed");
             let program = program_name(image.as_deref());
-            let seen = match event.decoy {
-                Some(decoy) => Event::new(
-                    EventId::DecoyAccess,
-                    format!(
-                        "{program} (process {}) {access} the decoy {}.",
-                        event.pid,
-                        decoy.display()
-                    ),
-                )
-                .field("decoy", decoy),
-                None => Event::new(
-                    EventId::DocumentsDamaged,
-                    format!(
-                        "{program} (process {}) {access} {what}: they no longer look like documents.",
-                        event.pid
-                    ),
-                )
-                .field("damaged", event.damaged),
+            let seen = match event.cause {
+                Cause::Decoy(_, decoy) => Some(
+                    Event::new(
+                        EventId::DecoyAccess,
+                        format!(
+                            "{program} (process {}) {did} the decoy {}.",
+                            event.pid,
+                            decoy.display()
+                        ),
+                    )
+                    .field("decoy", decoy),
+                ),
+                Cause::Damage(damaged) => Some(
+                    Event::new(
+                        EventId::DocumentsDamaged,
+                        format!(
+                            "{program} (process {}) {did} {what}: they no longer look like documents.",
+                            event.pid
+                        ),
+                    )
+                    .field("damaged", damaged),
+                ),
+                // The file was reported when it was found.
+                Cause::Malware(..) => None,
             };
-            self.events.write(
-                &seen
-                    .field("incident", id)
-                    .field("pid", event.pid)
-                    .field("image", &image)
-                    .field("access", access.to_string())
-                    .field("decision", level)
-                    .field("reasons", &verdict.reasons),
-            );
+            if let Some(seen) = seen {
+                self.events.write(
+                    &seen
+                        .field("incident", id)
+                        .field("pid", event.pid)
+                        .field("image", &image)
+                        .field("access", &did)
+                        .field("decision", level)
+                        .field("reasons", &verdict.reasons),
+                );
+            }
             if level != Level::Ignore {
                 let escalated = matches!(observation, Observation::Escalate(_));
                 self.events.write(
                     &Event::new(
                         EventId::IncidentOpened,
                         format!(
-                            "Incident {id} {}: {program} (process {}) {access} {what}. Decision: {}.{}",
+                            "Incident {id} {}: {program} (process {}) {did} {what}. Decision: {}.{}",
                             match observation {
                                 Observation::Escalate(_) => "escalated",
                                 Observation::Retry(_) => "acted on again",
@@ -251,7 +433,7 @@ where
                     .field("incident", id)
                     .field("pid", event.pid)
                     .field("image", &image)
-                    .field("decoy", event.decoy)
+                    .field("decoy", decoy)
                     .field("decision", level)
                     .field("escalated", escalated)
                     .field("accesses", inc.accesses)
@@ -376,7 +558,7 @@ where
                     );
                 }
                 if let Some(q) = &r.quarantine {
-                    let ok = !q.starts_with("quarantine failed") && !q.starts_with("stub");
+                    let ok = quarantine_worked(q);
                     self.events.write(
                         &base(Event::new(
                             EventId::FileQuarantined,
@@ -700,4 +882,9 @@ pub fn next_incident_id(dir: &Path) -> u64 {
         })
         .max()
         .map_or(1, |m| m + 1)
+}
+
+/// Whether what a response said about quarantine means that the file was taken.
+fn quarantine_worked(result: &str) -> bool {
+    !result.starts_with("quarantine failed") && !result.starts_with("stub")
 }

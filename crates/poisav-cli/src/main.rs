@@ -14,6 +14,7 @@ use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
 mod admin;
 mod quarantine;
 mod respond;
+mod scan;
 mod setup;
 mod trust;
 mod watch;
@@ -102,6 +103,9 @@ enum Command {
         #[arg(long)]
         opens: bool,
     },
+    /// Check files and folders against known malware. Only reports; nothing is
+    /// changed and nothing leaves this computer. Exits with 1 if something is found.
+    Scan(scan::ScanArgs),
     /// List, restore or delete quarantined files.
     Quarantine {
         #[command(flatten)]
@@ -160,6 +164,7 @@ fn main() -> ExitCode {
         } => run_decoys(&registry, command).map_err(|e| e.to_string()),
         Command::Trust { command } => trust::run(command),
         Command::Respond(args) => respond::run(args),
+        Command::Scan(args) => scan::run(args),
         Command::Watch { registry, opens } => {
             watch::run(&registry, opens).map_err(|e| e.to_string())
         }
@@ -406,6 +411,17 @@ mod tests {
         let cli = Cli::try_parse_from(["poisav", "decoys", "--service", "verify"]).unwrap();
         assert!(matches!(cli.command, Command::Decoys { service: true, .. }));
         assert!(Cli::try_parse_from(["poisav", "decide", "7", "maybe"]).is_err());
+    }
+
+    #[test]
+    fn parses_scan() {
+        let cli =
+            Cli::try_parse_from(["poisav", "scan", "a", "b", "--clamd-port", "3310"]).unwrap();
+        let Command::Scan(args) = cli.command else {
+            panic!("expected scan");
+        };
+        assert_eq!((args.paths.len(), args.clamd_port), (2, Some(3310)));
+        assert!(Cli::try_parse_from(["poisav", "scan"]).is_err());
     }
 
     #[test]

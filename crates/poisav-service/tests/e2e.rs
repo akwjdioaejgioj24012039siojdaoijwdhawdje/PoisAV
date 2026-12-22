@@ -494,6 +494,106 @@ fn e2e_copying_and_zipping_documents_is_left_alone() {
     );
 }
 
+/// A copy of the simulator with a few bytes added, so it has a hash of its own, and
+/// that hash.
+fn marked_copy(to: &Path, mark: &str) -> String {
+    let mut bytes = fs::read(built_simulator()).unwrap();
+    bytes.extend_from_slice(mark.as_bytes());
+    fs::write(to, &bytes).unwrap();
+    poisav_scan::to_hex(&poisav_scan::hash_file(to).unwrap())
+}
+
+fn list_as_malware(env: &Env, hash: &str) {
+    fs::create_dir_all(&env.config.rules_dir).unwrap();
+    fs::write(
+        env.config.rules_dir.join("e2e.sha256"),
+        format!("{hash}  E2E.Harmless\n"),
+    )
+    .unwrap();
+}
+
+/// Known malware that is already running when its hash becomes known, and then
+/// another copy of it that arrives: written under a harmless name and renamed, as
+/// browsers do.
+#[test]
+#[ignore = "needs administrator rights and a built simulator; see docs/testing.md"]
+fn e2e_known_malware_is_stopped_and_quarantined() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    require_admin();
+    let mut env = Env::start_with("known", false);
+    let exe = env.attacker_dir.join("Listed.exe");
+    let hash = marked_copy(&exe, "listed");
+    let harmless = env.attacker_dir.join("Harmless.exe");
+    marked_copy(&harmless, "harmless");
+    // Reads a file every two seconds: slow, and nothing that looks like an attack.
+    let mut child = Command::new(&exe)
+        .args(["--mode", "steal", "--delay-ms", "2000", "--target"])
+        .arg(&env.folder)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(child.try_wait().unwrap().is_none(), "it isn't running");
+    assert!(!codes(&env.events()).contains(&2200), "not known yet");
+
+    let start = Instant::now();
+    list_as_malware(&env, &hash);
+    let quarantined = |n: usize| {
+        move |l: &[Value]| {
+            l.iter()
+                .filter(|v| v["event_id"] == 2105 && v["fields"]["ok"] == true)
+                .count()
+                >= n
+        }
+    };
+    let first = env.wait_for(Duration::from_secs(60), quarantined(1));
+    let known_ms = start.elapsed().as_millis();
+    let stopped = child.try_wait().unwrap().is_some();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        first.is_some(),
+        "not quarantined: {:?}",
+        codes(&env.events())
+    );
+    assert!(stopped, "it still ran");
+    assert!(!exe.exists());
+
+    // This test's own process is PoisAV here, and its file activity is ignored, so
+    // another one does the renaming.
+    let copy = env.attacker_dir.join("download.dat");
+    assert_eq!(marked_copy(&copy, "listed"), hash);
+    let start = Instant::now();
+    let ok = Command::new("cmd.exe")
+        .args(["/c", "ren"])
+        .arg(&copy)
+        .arg("Listed.exe")
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "rename failed");
+    let second = env.wait_for(Duration::from_secs(30), quarantined(2));
+    let arrived_ms = start.elapsed().as_millis();
+    let events = env.events();
+    env.stop();
+    println!(
+        "E2E METRIC mode=known-malware running_stopped_ms={known_ms} arriving_quarantined_ms={arrived_ms}"
+    );
+    assert!(second.is_some(), "not quarantined: {:?}", codes(&events));
+    assert!(!exe.exists());
+    assert!(harmless.exists(), "a harmless program was taken");
+    let codes = codes(&events);
+    for id in [2200, 2100, 2103, 2105] {
+        assert!(codes.contains(&id), "no event {id} in {codes:?}");
+    }
+    let restored_name = events
+        .iter()
+        .rfind(|e| e["event_id"] == 2105)
+        .and_then(|e| e["fields"]["file"].as_str())
+        .unwrap();
+    assert!(restored_name.ends_with("Listed.exe"), "{restored_name}");
+}
+
 /// Ordinary things people and Windows do to a folder with decoys in it.
 #[test]
 #[ignore = "needs administrator rights; see docs/testing.md"]

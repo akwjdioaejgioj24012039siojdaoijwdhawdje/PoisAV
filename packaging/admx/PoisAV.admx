@@ -77,5 +77,22 @@
         <decimal id="LogRetentionDays_Value" valueName="LogRetentionDays" minValue="1" maxValue="3650" required="true" />
       </elements>
     </policy>
+    <policy name="ScanPrograms" class="Machine" displayName="$(string.ScanPrograms)"
+            explainText="$(string.ScanPrograms_Help)" key="SOFTWARE\Policies\PoisAV"
+            valueName="ScanPrograms">
+      <parentCategory ref="PoisAV" />
+      <supportedOn ref="SUPPORTED_PoisAV_0_1" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="ClamdPort" class="Machine" displayName="$(string.ClamdPort)"
+            explainText="$(string.ClamdPort_Help)" key="SOFTWARE\Policies\PoisAV"
+            presentation="$(presentation.ClamdPort)">
+      <parentCategory ref="PoisAV" />
+      <supportedOn ref="SUPPORTED_PoisAV_0_1" />
+      <elements>
+        <decimal id="ClamdPort_Value" valueName="ClamdPort" minValue="0" maxValue="65535" required="true" />
+      </elements>
+    </policy>
   </policies>
 </policyDefinitions>
