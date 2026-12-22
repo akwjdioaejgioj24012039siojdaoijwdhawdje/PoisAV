@@ -32,7 +32,7 @@ pub const RETRY_INTERVAL_MS: u64 = 1000;
 pub enum Level {
     /// Log only.
     Ignore,
-    /// Freeze briefly for evidence, then let it run, and tell the user.
+    /// Save evidence, let it run, and tell the user.
     Warn,
     /// Freeze and ask.
     SuspendAndAsk,

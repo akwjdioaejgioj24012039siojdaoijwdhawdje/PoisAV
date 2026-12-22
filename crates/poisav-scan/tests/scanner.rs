@@ -346,6 +346,15 @@ fn a_missing_clamd_is_an_error_and_not_a_clean_result() {
 }
 
 #[test]
+fn allowing_a_file_twice_is_noticed() {
+    let (rules, _) = Rules::load(None);
+    let s = rules.into_scanner();
+    assert!(s.allow([1; 32]) && !s.allow([1; 32]));
+    s.disallow(&[1; 32]);
+    assert!(s.allow([1; 32]));
+}
+
+#[test]
 fn nothing_is_sent_to_a_program_that_fails_the_check() {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();

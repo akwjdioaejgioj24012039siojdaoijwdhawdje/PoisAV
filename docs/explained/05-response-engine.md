@@ -47,7 +47,7 @@ Collecting this while the program is frozen matters: nothing can change, close o
 ## 4. Carrying out the decision
 
 - **Ignore**: write it in the log. Nothing is frozen.
-- **Warn**: freeze, gather evidence, then let it continue, and log a warning.
+- **Warn**: gather evidence while it runs, and log a warning. It isn't frozen, because this can be Explorer, and freezing that would freeze your whole desktop.
 - **Suspend and ask**: freeze, gather evidence, and leave it frozen while the user decides. If nobody answers, it **stays frozen**. PoisAV will never kill a program just because nobody replied: a frozen program can't do harm, and the user may want it.
 - **Kill**: freeze, gather evidence, then end every program in the branch (helpers first, so none is left running on its own), and clean up.
 

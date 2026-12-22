@@ -380,13 +380,12 @@ where
                 .scanner
                 .as_ref()
                 .zip(poisav_scan::parse_sha256(&item.sha256));
-            if let Some((scanner, hash)) = accept {
-                scanner.allow(hash);
-            }
+            let newly = accept.is_some_and(|(scanner, hash)| scanner.allow(hash));
             let path = match vault.restore(&id, to.as_deref(), force) {
                 Ok(path) => path,
                 Err(e) => {
-                    if let Some((scanner, hash)) = accept {
+                    // An earlier restore of the same file still counts.
+                    if let Some((scanner, hash)) = accept.filter(|_| newly) {
                         scanner.disallow(&hash);
                     }
                     return Err(e.to_string());

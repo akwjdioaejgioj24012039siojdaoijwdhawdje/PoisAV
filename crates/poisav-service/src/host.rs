@@ -636,6 +636,7 @@ pub fn run(
     let mut skipped_reported: Option<Instant> = None;
     let mut scan_skipped: Option<Instant> = None;
     let mut found: Vec<(Instant, Scanned, u32)> = Vec::new();
+    let mut watched_only = true;
     while !stop.load(Ordering::SeqCst) {
         if shared.reload.swap(false, Ordering::SeqCst) {
             log.note("decoy registry changed; restarting the sensor");
@@ -746,6 +747,12 @@ pub fn run(
         });
         p.tick(now_ms());
         update_watch_only(&config, installed, &clock, &shared, &mut p, &log);
+        if watched_only && !p.watch_only() {
+            if let Some(s) = &shared.scanner {
+                s.scan_again(p.take_left_alone());
+            }
+        }
+        watched_only = p.watch_only();
         for e in p.flush() {
             problem(&log, e);
         }

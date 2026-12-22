@@ -1094,4 +1094,23 @@ fn watch_only_reports_malware_and_does_nothing() {
     assert!(f.os.alive(2000));
     assert!(f.quarantined.0.lock().unwrap().is_empty());
     assert_eq!(f.events.codes(), vec![2200, 4000]);
+    // When the trial ends it is scanned again, and stopped.
+    f.pipeline.set_watch_only(false);
+    assert_eq!(f.pipeline.take_left_alone(), [PathBuf::from(RANSOM)]);
+    assert!(f.pipeline.take_left_alone().is_empty());
+}
+
+#[test]
+fn a_frozen_program_is_not_frozen_twice() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, SIGNED_IN_APPDATA, 20);
+    let found = scanned(SIGNED_IN_APPDATA, Confidence::Known);
+    // Frozen a day ago for damaging documents, and nobody has decided yet.
+    let mut before = damage(2000, 20, 6);
+    before.change.timestamp = SystemTime::now() - Duration::from_secs(24 * 3600);
+    f.pipeline.handle_damage(&before).unwrap();
+    assert_eq!(f.os.suspended(2000), 1);
+    assert!(f.pipeline.handle_scan(&found, false));
+    assert_eq!(f.os.suspended(2000), 1);
+    assert_eq!(f.pipeline.incidents().count(), 1);
 }
