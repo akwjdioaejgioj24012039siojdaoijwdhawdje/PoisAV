@@ -10,9 +10,13 @@
 //!    [`DecoyAccess`] values.
 //! 3. [`Sensor`] wires a source to a tracker and hands out a channel of accesses.
 //!
+//! [`ChangeTracker`] looks at the same events for processes that change many documents,
+//! whether or not they are decoys.
+//!
 //! The source sits behind the [`EventSource`] trait so everything after it can be
 //! tested without ETW or administrator rights. See `docs/sensor.md`.
 
+mod changes;
 mod decoy_set;
 mod error;
 mod event;
@@ -25,11 +29,12 @@ mod etw;
 #[cfg(windows)]
 mod win;
 
+pub use changes::{document_of, ChangeOptions, ChangeTracker, MassChange};
 pub use decoy_set::DecoySet;
 pub use error::{Result, SensorError};
 pub use event::{AccessKind, DecoyAccess, EventHeader, RawFileEvent, RawKind};
 pub use paths::{normalize_dos_path, VolumeMap};
-pub use sensor::{EventSource, RawHandler, Sensor};
+pub use sensor::{EventSource, RawHandler, Sensor, SensorEvent};
 pub use tracker::{SensorOptions, Tracker};
 
 #[cfg(windows)]

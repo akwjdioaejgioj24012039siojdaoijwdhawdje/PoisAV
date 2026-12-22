@@ -16,6 +16,8 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 - [x] Logging and policy: Event Log source with fixed event IDs, rotated JSON logs, Group Policy (ADMX) settings and a 7-day watch-only trial after install (see [docs/logging.md](docs/logging.md), [docs/policy.md](docs/policy.md))
 - [x] Simulator and end-to-end tests: harmless fake ransomware (steal, encrypt, slow, undo) and admin-only tests of the whole chain, also run in CI (see [docs/testing.md](docs/testing.md))
 - [x] Installer: an MSI that sets up the service, locks down its data folder and takes the watch-only trial length and decoy folders as properties (see [docs/installer.md](docs/installer.md))
+- [x] Damaged-document detection: freezes a program that scrambles many ordinary files, even if it never touches a decoy (see [docs/document-damage.md](docs/document-damage.md))
+- [ ] Known-malware scanning, file recovery
 - [ ] Reports, notifications
 
 ## What it will do

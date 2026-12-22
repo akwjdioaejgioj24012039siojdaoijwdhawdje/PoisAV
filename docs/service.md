@@ -32,7 +32,7 @@ Ransomware touching 50 decoys must produce one incident and one response, not 50
 - **Escalation:** if the trust engine now asks for a *stronger* decision, the incident escalates and the stronger response runs, still as the same incident. For example, a signed program reads a decoy (Warn) and then writes one (SuspendAndAsk). A milder decision never downgrades an incident. Nothing escalates after `Killed` or `Gone`.
 - **Trying again:** a process that touches a decoy again after a response that didn't stop it gets another one. If the first happened in watch-only mode, that is as soon as watch-only is off. If the response failed, it is tried again at most once a second and five times per incident.
 - **Late events:** after a kill, events already in flight from the dead process can't be identified any more, because there is no start time or image. They join the latest incident with that process id, and never escalate it.
-- **Counting:** each incident counts accesses and distinct decoys, and lists the first 64 decoy paths.
+- **Counting:** each incident counts accesses and distinct decoys, and lists the first 64 decoy paths. Damaged documents that aren't decoys are listed separately (`damaged`).
 - **Limit:** at most `max_incidents` (default 1000) are kept in memory. The oldest finished incident is dropped first. One waiting for a decision is dropped only if nothing else can be.
 
 An incident's state is one of:
@@ -67,6 +67,7 @@ An incident's state is one of:
 | `decoy_folders` | none | folders the service keeps five decoys in |
 | `autostart_cleanup` | `true` | remove the killed program's autostart entries |
 | `report_opens` | `false` | also act on plain opens (noisy) |
+| `watch_documents` | `true` | also freeze programs that damage many ordinary documents ([document-damage.md](document-damage.md)) |
 | `ask_timeout_secs` | `120` | how long a "suspend and ask" waits |
 | `on_timeout` | `"stay_suspended"` | or `"resume"` |
 | `dedup_window_secs` | `600` | see above |

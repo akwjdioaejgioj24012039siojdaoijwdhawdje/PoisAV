@@ -153,6 +153,10 @@ pub struct Incident {
     pub distinct_decoys: u64,
     /// The decoys touched (the first [`MAX_LISTED_DECOYS`]).
     pub decoys: Vec<PathBuf>,
+    /// Documents found damaged that are not decoys (the first
+    /// [`MAX_LISTED_DECOYS`]).
+    #[serde(default)]
+    pub damaged: Vec<PathBuf>,
     /// What was done to them: "read", "wrote to", ...
     pub kinds: BTreeSet<String>,
     /// The strongest decision so far.
@@ -225,7 +229,9 @@ pub struct Sighting<'a> {
     /// Program file, if known.
     pub image: Option<&'a Path>,
     /// The decoy.
-    pub decoy: &'a Path,
+    pub decoy: Option<&'a Path>,
+    /// Damaged documents, if that is what this is about.
+    pub damaged: &'a [PathBuf],
     /// What was done, in words ("read", "wrote to", ...).
     pub kind: String,
     /// What the trust engine decided for this access.
@@ -281,7 +287,7 @@ impl IncidentLog {
             let inc = self.incidents.get_mut(&id).expect("found above");
             inc.last_seen_unix_ms = inc.last_seen_unix_ms.max(s.at);
             inc.accesses += 1;
-            add_decoy(inc, s.decoy);
+            add_files(inc, &s);
             inc.kinds.insert(s.kind.clone());
             if inc.image.is_none() {
                 inc.image = s.image.map(Path::to_path_buf);
@@ -294,7 +300,8 @@ impl IncidentLog {
                     inc.level,
                     s.level,
                     s.kind,
-                    s.decoy.display()
+                    s.decoy
+                        .map_or("many documents".to_string(), |d| d.display().to_string())
                 ));
                 inc.level = s.level;
                 inc.reasons = s.reasons.to_vec();
@@ -345,6 +352,7 @@ impl IncidentLog {
             accesses: 1,
             distinct_decoys: 0,
             decoys: Vec::new(),
+            damaged: Vec::new(),
             kinds: BTreeSet::from([s.kind.clone()]),
             level: s.level,
             reasons: s.reasons.to_vec(),
@@ -356,7 +364,7 @@ impl IncidentLog {
             notes: Vec::new(),
             reports: Vec::new(),
         };
-        add_decoy(&mut inc, s.decoy);
+        add_files(&mut inc, &s);
         self.incidents.insert(id, inc);
         self.evict();
         Observation::New(id)
@@ -412,6 +420,17 @@ impl IncidentLog {
     }
 }
 
+fn add_files(inc: &mut Incident, s: &Sighting<'_>) {
+    for d in s.damaged {
+        if inc.damaged.len() < MAX_LISTED_DECOYS && !inc.damaged.contains(d) {
+            inc.damaged.push(d.clone());
+        }
+    }
+    if let Some(decoy) = s.decoy {
+        add_decoy(inc, decoy);
+    }
+}
+
 fn add_decoy(inc: &mut Incident, decoy: &Path) {
     if inc.decoys.iter().any(|d| d == decoy) {
         return;
@@ -440,7 +459,8 @@ mod tests {
             pid,
             started: Some(started),
             image: None,
-            decoy,
+            decoy: Some(decoy),
+            damaged: &[],
             kind: "read".into(),
             level,
             reasons,
