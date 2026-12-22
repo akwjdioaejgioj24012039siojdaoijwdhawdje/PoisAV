@@ -104,7 +104,7 @@ The engine goes down this list and stops at the first line that fits:
 |---|---|---|---|
 | 1 | The "program" is the Windows kernel itself (process 0 or 4) | Warn | See below. |
 | 2 | The program can't be identified | Suspend and ask | It may have exited, or be protected. Freeze it, if possible, and let the user decide. |
-| 3 | It's on the allowlist (right signer, right place) | Ignore | Search, Defender and Explorer touch files for good reasons. |
+| 3 | It's on the allowlist (right signer, right place) | Ignore if it only opened or read the decoy; warn if it changed it | Search, Defender and Explorer read files for good reasons. Changing a decoy is unusual even for them, but you may have deleted one yourself in Explorer, so it is a warning, not a freeze. |
 | 4 | Unsigned, a broken signature, **or** running from a user-writable folder | Kill | This is what ransomware and data thieves look like. Even just *reading* a decoy counts: reading is how a thief finds valuables. |
 | 5 | It wrote to, renamed or deleted the decoy | Suspend and ask | No legitimate program changes a decoy. But it is signed and properly installed, so it may have been hijacked rather than malicious. Let the user decide. |
 | 6 | It only opened or read the decoy, and was started by the real Explorer | Warn | The user probably double-clicked the file. |
@@ -150,5 +150,5 @@ The copy of Notepad is the key row: a genuine Microsoft signature, in the wrong 
 
 - **Revocation uses saved data only.** A certificate cancelled very recently might not be known yet on a machine that hasn't updated its lists.
 - **Rules match the signer's name.** A certificate stolen from a real company, or wrongly issued in its name, would pass. Checking the exact certificate is a possible later improvement.
-- **A trusted program can be hijacked.** If malware injects itself into Explorer, Explorer is still ignored. That is why the allowlist is kept very short, and why the other trusted cases freeze rather than ignore.
+- **A trusted program can be hijacked.** If malware injects itself into Explorer, it can still read decoys without an alarm, and changing them only gives a warning. That is why the allowlist is kept very short, and why the other trusted cases freeze rather than ignore.
 - **The parent comes from the service.** The sensor doesn't report which program started which; the service looks it up when an event arrives, and ignores a parent that started after the child (its number was reused). By hand, `poisav trust check` takes it with `--parent`.
