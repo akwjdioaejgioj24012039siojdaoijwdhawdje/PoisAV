@@ -96,6 +96,8 @@ pub struct Config {
     pub log_max_total_mb: u64,
     /// Also act on plain opens of a decoy (no read or write). Noisy.
     pub report_opens: bool,
+    /// Also watch for programs that damage many documents, decoys or not.
+    pub watch_documents: bool,
     /// How long a "suspend and ask" waits for an answer.
     pub ask_timeout: Duration,
     /// What happens when nobody answers. Never "kill".
@@ -129,6 +131,7 @@ struct RawConfig {
     log_max_file_mb: Option<u64>,
     log_max_total_mb: Option<u64>,
     report_opens: Option<bool>,
+    watch_documents: Option<bool>,
     ask_timeout_secs: Option<u64>,
     on_timeout: Option<OnTimeout>,
     dedup_window_secs: Option<u64>,
@@ -194,6 +197,7 @@ impl Config {
                     "log_max_file_mb" => self.log_max_file_mb.to_string(),
                     "log_max_total_mb" => self.log_max_total_mb.to_string(),
                     "report_opens" => self.report_opens.to_string(),
+                    "watch_documents" => self.watch_documents.to_string(),
                     "ask_timeout_secs" => self.ask_timeout.as_secs().to_string(),
                     "on_timeout" => match self.on_timeout {
                         TimeoutAction::StaySuspended => "stay_suspended".to_string(),
@@ -264,7 +268,7 @@ impl Config {
     }
 
     /// Every setting's name, as written in `config.toml`.
-    pub const SETTINGS: [&'static str; 20] = [
+    pub const SETTINGS: [&'static str; 21] = [
         "registry",
         "vault_dir",
         "evidence_dir",
@@ -280,6 +284,7 @@ impl Config {
         "log_max_file_mb",
         "log_max_total_mb",
         "report_opens",
+        "watch_documents",
         "ask_timeout_secs",
         "on_timeout",
         "dedup_window_secs",
@@ -322,6 +327,7 @@ impl Config {
         from_file("log_max_file_mb", raw.log_max_file_mb.is_some());
         from_file("log_max_total_mb", raw.log_max_total_mb.is_some());
         from_file("report_opens", raw.report_opens.is_some());
+        from_file("watch_documents", raw.watch_documents.is_some());
         from_file("ask_timeout_secs", raw.ask_timeout_secs.is_some());
         from_file("on_timeout", raw.on_timeout.is_some());
         from_file("dedup_window_secs", raw.dedup_window_secs.is_some());
@@ -352,6 +358,7 @@ impl Config {
             log_max_file_mb: raw.log_max_file_mb.unwrap_or(10),
             log_max_total_mb: raw.log_max_total_mb.unwrap_or(200),
             report_opens: raw.report_opens.unwrap_or(false),
+            watch_documents: raw.watch_documents.unwrap_or(true),
             ask_timeout: Duration::from_secs(raw.ask_timeout_secs.unwrap_or(120)),
             on_timeout: match raw.on_timeout {
                 Some(OnTimeout::Resume) => TimeoutAction::Resume,
@@ -387,6 +394,7 @@ mod tests {
         assert_eq!(c.log_retention_days, 30);
         assert_eq!(c.origin("watch_only_days"), Origin::Default);
         assert!(!c.report_opens);
+        assert!(c.watch_documents);
         assert_eq!(c.ask_timeout, Duration::from_secs(120));
         assert_eq!(c.on_timeout, TimeoutAction::StaySuspended);
         assert_eq!(c.dedup_window, Duration::from_secs(600));
@@ -406,6 +414,7 @@ extra_allowlist = "extra.toml"
 autostart_cleanup = false
 log_retention_days = 90
 report_opens = true
+watch_documents = false
 ask_timeout_secs = 30
 on_timeout = "resume"
 dedup_window_secs = 5
@@ -429,6 +438,7 @@ pipe_name = '\\.\pipe\PoisAV-test'
         assert_eq!(c.origin("watch_only"), Origin::ConfigFile);
         assert_eq!(c.origin("log_max_file_mb"), Origin::Default);
         assert!(c.report_opens);
+        assert!(!c.watch_documents);
         assert_eq!(c.ask_timeout, Duration::from_secs(30));
         assert_eq!(c.on_timeout, TimeoutAction::Resume);
         assert_eq!(c.dedup_window, Duration::from_secs(5));

@@ -90,6 +90,11 @@ struct Env {
 
 impl Env {
     fn start(tag: &str) -> Env {
+        Env::start_with(tag, true)
+    }
+
+    /// `decoys`: whether the service plants decoys in the test folder.
+    fn start_with(tag: &str, decoys: bool) -> Env {
         let root = tempfile::Builder::new()
             .prefix(&format!("poisav-e2e-{tag}-"))
             .tempdir()
@@ -117,8 +122,12 @@ impl Env {
 
         let pipe = format!(r"\\.\pipe\PoisAV-e2e-{}-{tag}", std::process::id());
         let text = format!(
-            "watch_only = false\npipe_name = '{pipe}'\ndecoy_folders = ['{}']\nask_timeout_secs = 30\n",
-            folder.display()
+            "watch_only = false\npipe_name = '{pipe}'\ndecoy_folders = [{}]\nask_timeout_secs = 30\n",
+            if decoys {
+                format!("'{}'", folder.display())
+            } else {
+                String::new()
+            }
         );
         let config = Config::parse(&text, &data).unwrap();
         let log = Arc::new(Logger::open(&config.log_dir, Limits::default(), true));
@@ -406,6 +415,83 @@ fn e2e_steal_is_stopped_within_a_second() {
 #[ignore = "needs administrator rights and a built simulator; see docs/testing.md"]
 fn e2e_encrypt_is_stopped_within_a_second() {
     attack("encrypt");
+}
+
+/// Ransomware in a folder without a single decoy: only the damage gives it away.
+#[test]
+#[ignore = "needs administrator rights and a built simulator; see docs/testing.md"]
+fn e2e_encrypt_without_decoys_is_frozen() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    require_admin();
+    let mut env = Env::start_with("nodecoys", false);
+    let mut child = Command::new(env.attacker())
+        .args(["--mode", "encrypt", "--delay-ms", &SIM_DELAY_MS.to_string()])
+        .arg("--target")
+        .arg(&env.folder)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let frozen = env.wait_for(Duration::from_secs(30), |l| {
+        l.iter().any(|v| v["event_id"] == 2102)
+    });
+    let frozen_ms = start.elapsed().as_millis();
+    let lost = || env.ordinary.iter().filter(|(p, _)| !p.exists()).count();
+    let at_freeze = lost();
+    std::thread::sleep(Duration::from_secs(1));
+    let a_second_later = lost();
+    let running = child.try_wait().unwrap().is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    env.stop();
+    let lines = frozen.expect("the simulator was not frozen within 30 s");
+    println!(
+        "E2E METRIC mode=encrypt-no-decoys ordinary_files={ORDINARY_FILES} ordinary_files_scrambled={a_second_later} frozen_ms={frozen_ms} delay_ms={SIM_DELAY_MS}"
+    );
+    assert!(running, "it finished before PoisAV reacted");
+    assert_eq!(at_freeze, a_second_later, "it kept going after the freeze");
+    assert!(
+        a_second_later < ORDINARY_FILES / 2,
+        "{a_second_later} files were lost"
+    );
+    let codes = codes(&lines);
+    assert!(codes.contains(&2001) && !codes.contains(&2000), "{codes:?}");
+
+    let (ok, _) = run_simulator(&built_simulator(), &["--undo"], &env.folder);
+    assert!(ok, "undo failed");
+    for (p, content) in &env.ordinary {
+        assert_eq!(&fs::read(p).unwrap(), content, "{}", p.display());
+    }
+}
+
+/// Programs that change many documents without damaging them.
+#[test]
+#[ignore = "needs administrator rights; see docs/testing.md"]
+fn e2e_copying_and_zipping_documents_is_left_alone() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    require_admin();
+    let mut env = Env::start_with("busy", false);
+    let (from, to) = (env.folder.display(), env.attacker_dir.display());
+    let work = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         Copy-Item -LiteralPath (Get-ChildItem -LiteralPath '{from}' -Filter *.docx).FullName -Destination '{to}'; \
+         Get-ChildItem -LiteralPath '{to}' -Filter *.docx | ForEach-Object {{ \
+           Compress-Archive -LiteralPath $_.FullName -DestinationPath ($_.FullName + '.zip'); \
+           Rename-Item -LiteralPath $_.FullName -NewName ('Old ' + $_.Name) }}"
+    );
+    let status = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &work])
+        .status()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let events = env.events();
+    env.stop();
+    assert!(status.success());
+    let codes = codes(&events);
+    assert!(
+        codes.iter().all(|c| ![2000, 2001, 2100].contains(c)),
+        "{codes:?}"
+    );
 }
 
 /// Ordinary things people and Windows do to a folder with decoys in it.

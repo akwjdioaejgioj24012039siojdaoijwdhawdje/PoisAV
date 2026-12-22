@@ -43,6 +43,8 @@ pub enum EventId {
     /// 2000: a program touched a decoy (first access of an incident, or one
     /// that escalated it; later accesses are counted in the incident).
     DecoyAccess,
+    /// 2001: a program damaged many documents that are not decoys.
+    DocumentsDamaged,
     /// 2100: an incident was opened or escalated.
     IncidentOpened,
     /// 2101: a process tree was suspended.
@@ -71,13 +73,14 @@ pub enum EventId {
 
 impl EventId {
     /// Every id, in order.
-    pub const ALL: [EventId; 18] = [
+    pub const ALL: [EventId; 19] = [
         EventId::ServiceStarted,
         EventId::ServiceStopped,
         EventId::WatchOnlyEnded,
         EventId::DecoysPlanted,
         EventId::DecoyIntegrity,
         EventId::DecoyAccess,
+        EventId::DocumentsDamaged,
         EventId::IncidentOpened,
         EventId::ProcessSuspended,
         EventId::NeedsDecision,
@@ -101,6 +104,7 @@ impl EventId {
             EventId::DecoysPlanted => 1100,
             EventId::DecoyIntegrity => 1101,
             EventId::DecoyAccess => 2000,
+            EventId::DocumentsDamaged => 2001,
             EventId::IncidentOpened => 2100,
             EventId::ProcessSuspended => 2101,
             EventId::NeedsDecision => 2102,
@@ -129,6 +133,7 @@ impl EventId {
             | EventId::FileQuarantined
             | EventId::ResolvedByAdmin => Severity::Information,
             EventId::DecoyIntegrity
+            | EventId::DocumentsDamaged
             | EventId::IncidentOpened
             | EventId::NeedsDecision
             | EventId::DecisionTimedOut
@@ -468,6 +473,7 @@ mod tests {
             (EventId::DecoysPlanted, 1100),
             (EventId::DecoyIntegrity, 1101),
             (EventId::DecoyAccess, 2000),
+            (EventId::DocumentsDamaged, 2001),
             (EventId::IncidentOpened, 2100),
             (EventId::ProcessSuspended, 2101),
             (EventId::NeedsDecision, 2102),

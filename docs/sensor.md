@@ -73,6 +73,8 @@ Each kind of access is reported **once per open**. A program that reads a decoy 
 
 The sensor ignores its own process by default, so PoisAV reading its own decoys (for example `verify`) doesn't raise alarms.
 
+The same events also feed `ChangeTracker`, which counts how many documents each process changes. See [document-damage.md](document-damage.md).
+
 ## What can and can't be told apart
 
 - **Open without reading.** The Create event has no `DesiredAccess` field, so the sensor can't tell from the open alone whether the caller wants to read, write or only look at attributes. Explorer, thumbnailers, search, backup and antivirus open files without reading them. So by default an open is **not** reported; only what happens next (read, write, rename, delete) is. `poisav watch --opens` shows opens too.

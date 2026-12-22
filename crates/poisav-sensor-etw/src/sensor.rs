@@ -2,6 +2,7 @@
 
 use std::sync::mpsc::{self, Receiver};
 
+use crate::changes::{ChangeTracker, MassChange};
 use crate::decoy_set::DecoySet;
 use crate::error::Result;
 use crate::event::{DecoyAccess, RawFileEvent};
@@ -17,6 +18,15 @@ pub trait EventSource: Send {
     fn start(&mut self, handler: RawHandler) -> Result<()>;
     /// Stops delivering events. Must be safe to call more than once.
     fn stop(&mut self);
+}
+
+/// Something the sensor noticed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SensorEvent {
+    /// A process touched a decoy.
+    Decoy(DecoyAccess),
+    /// A process changed many documents.
+    MassChange(MassChange),
 }
 
 /// A running sensor. Dropping it stops the event source.
@@ -38,6 +48,25 @@ impl<S: EventSource> Sensor<S> {
             if let Some(access) = tracker.handle(event) {
                 // If nobody is listening any more there is nothing useful to do.
                 let _ = tx.send(access);
+            }
+        }))?;
+        Ok((Sensor { source }, rx))
+    }
+
+    /// Like [`start`](Self::start), and also reports processes that change many
+    /// documents if there is a `changes` tracker.
+    pub fn start_with_changes(
+        mut source: S,
+        mut tracker: Tracker,
+        mut changes: Option<ChangeTracker>,
+    ) -> Result<(Self, Receiver<SensorEvent>)> {
+        let (tx, rx) = mpsc::channel();
+        source.start(Box::new(move |event| {
+            if let Some(access) = tracker.handle(event) {
+                let _ = tx.send(SensorEvent::Decoy(access));
+            }
+            if let Some(change) = changes.as_mut().and_then(|c| c.handle(event)) {
+                let _ = tx.send(SensorEvent::MassChange(change));
             }
         }))?;
         Ok((Sensor { source }, rx))

@@ -16,6 +16,7 @@ use poisav_sensor_etw::{AccessKind, DecoyAccess};
 use poisav_trust::{Access, SignatureVerifier, TrustEngine};
 use serde::{Deserialize, Serialize};
 
+use crate::damage::Inspection;
 use crate::events::{Event, EventId, EventSink, NullSink};
 use crate::incidents::{Incident, IncidentLog, Level, Observation, Sighting, State};
 
@@ -60,6 +61,15 @@ pub struct Handled {
     pub level: Level,
     /// The response outcome, if a response ran.
     pub outcome: Option<Outcome>,
+}
+
+/// What a process did, from either detector.
+struct Touch<'a> {
+    pid: u32,
+    timestamp: SystemTime,
+    access: Access,
+    decoy: Option<&'a Path>,
+    damaged: &'a [PathBuf],
 }
 
 /// The pipeline. One per service.
@@ -110,11 +120,62 @@ where
     /// Handles one decoy access from the sensor.
     pub fn handle(&mut self, event: &DecoyAccess) -> Handled {
         self.accesses += 1;
+        self.respond_to(&Touch {
+            pid: event.pid,
+            timestamp: event.timestamp,
+            access: access_of(event.kind),
+            decoy: Some(&event.path),
+            damaged: &[],
+        })
+    }
+
+    /// When a process started, if it is still running.
+    pub fn process_started(&self, pid: u32) -> Option<u64> {
+        self.responder.os().creation_time(pid)
+    }
+
+    /// Handles a finished look at the documents a process changed. `None` if they
+    /// turned out fine, or if the process id now belongs to another process.
+    pub fn handle_damage(&mut self, found: &Inspection) -> Option<Handled> {
+        if !found.damage.is_attack() {
+            return None;
+        }
+        let (change, damaged) = (&found.change, &found.damage.damaged);
+        let now = self.process_started(change.pid);
+        if now.is_some() && now != found.started {
+            self.events.write(
+                &Event::new(
+                    EventId::DocumentsDamaged,
+                    format!(
+                        "A program that has already exited (process {}) damaged at least {} documents: they no longer look like documents.",
+                        change.pid,
+                        damaged.len()
+                    ),
+                )
+                .field("pid", change.pid)
+                .field("damaged", damaged),
+            );
+            return None;
+        }
+        Some(self.respond_to(&Touch {
+            pid: change.pid,
+            timestamp: change.timestamp,
+            access: Access::Damage,
+            decoy: None,
+            damaged,
+        }))
+    }
+
+    fn respond_to(&mut self, event: &Touch<'_>) -> Handled {
         let os = self.responder.os();
         let image = os.image_path(event.pid);
         let started = os.creation_time(event.pid);
         let parent = parent_image(os, event.pid);
-        let access = access_of(event.kind);
+        let access = event.access;
+        let what = match event.decoy {
+            Some(_) => "a decoy".to_string(),
+            None => format!("at least {} documents", event.damaged.len()),
+        };
         let verdict = self
             .trust
             .evaluate(Some(event.pid), image.as_deref(), parent.as_deref(), access)
@@ -125,7 +186,8 @@ where
             pid: event.pid,
             started,
             image: image.as_deref(),
-            decoy: &event.path,
+            decoy: event.decoy,
+            damaged: event.damaged,
             kind: access.to_string(),
             level,
             reasons: &verdict.reasons,
@@ -138,22 +200,33 @@ where
         if observation.needs_response() {
             let inc = self.incidents.get(id).expect("just observed");
             let program = program_name(image.as_deref());
-            self.events.write(
-                &Event::new(
+            let seen = match event.decoy {
+                Some(decoy) => Event::new(
                     EventId::DecoyAccess,
                     format!(
                         "{program} (process {}) {access} the decoy {}.",
                         event.pid,
-                        event.path.display()
+                        decoy.display()
                     ),
                 )
-                .field("incident", id)
-                .field("pid", event.pid)
-                .field("image", &image)
-                .field("decoy", &event.path)
-                .field("access", access.to_string())
-                .field("decision", level)
-                .field("reasons", &verdict.reasons),
+                .field("decoy", decoy),
+                None => Event::new(
+                    EventId::DocumentsDamaged,
+                    format!(
+                        "{program} (process {}) {access} {what}: they no longer look like documents.",
+                        event.pid
+                    ),
+                )
+                .field("damaged", event.damaged),
+            };
+            self.events.write(
+                &seen
+                    .field("incident", id)
+                    .field("pid", event.pid)
+                    .field("image", &image)
+                    .field("access", access.to_string())
+                    .field("decision", level)
+                    .field("reasons", &verdict.reasons),
             );
             if level != Level::Ignore {
                 let escalated = matches!(observation, Observation::Escalate(_));
@@ -161,7 +234,7 @@ where
                     &Event::new(
                         EventId::IncidentOpened,
                         format!(
-                            "Incident {id} {}: {program} (process {}) {access} a decoy. Decision: {}.{}",
+                            "Incident {id} {}: {program} (process {}) {access} {what}. Decision: {}.{}",
                             match observation {
                                 Observation::Escalate(_) => "escalated",
                                 Observation::Retry(_) => "acted on again",
@@ -178,7 +251,7 @@ where
                     .field("incident", id)
                     .field("pid", event.pid)
                     .field("image", &image)
-                    .field("decoy", &event.path)
+                    .field("decoy", event.decoy)
                     .field("decision", level)
                     .field("escalated", escalated)
                     .field("accesses", inc.accesses)

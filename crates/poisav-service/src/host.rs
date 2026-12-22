@@ -14,7 +14,10 @@ use poisav_decoys::{DecoyManager, PlantOutcome, Registry};
 use poisav_response::{
     Quarantine, Responder, ResponseOptions, StubQuarantine, WindowsAutostarts, WindowsOps,
 };
-use poisav_sensor_etw::{DecoyAccess, DecoySet, EtwSource, Sensor, SensorOptions, VolumeMap};
+use poisav_sensor_etw::{
+    ChangeOptions, ChangeTracker, DecoySet, EtwSource, Sensor, SensorEvent, SensorOptions, Tracker,
+    VolumeMap,
+};
 use poisav_trust::{Allowlist, WindowsVerifier};
 use poisav_vault::{Dpapi, Scope, Vault};
 use windows_service::service::{
@@ -25,6 +28,7 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use crate::api::{self, Context, Shared};
 use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
+use crate::damage::Inspector;
 use crate::events::{Event, EventId, EventLogSink, EventSink};
 use crate::jsonlog::{JsonLog, Limits};
 use crate::pipe::{PipeServer, SERVICE_PIPE_SDDL};
@@ -263,10 +267,10 @@ fn keep_decoy_folders(config: &Config, log: &Logger) {
     }
 }
 
-type Running = (Sensor<EtwSource>, Receiver<DecoyAccess>);
+type Running = (Sensor<EtwSource>, Receiver<SensorEvent>);
 
 /// Loads the decoy registry and starts ETW. `None` (with the reason recorded in
-/// `shared`) if there are no decoys or ETW won't start.
+/// `shared`) if there is nothing to watch or ETW won't start.
 fn start_sensor(config: &Config, shared: &Shared, log: &Logger) -> Option<Running> {
     let fail = |msg: String, event: bool| {
         if event {
@@ -290,7 +294,7 @@ fn start_sensor(config: &Config, shared: &Shared, log: &Logger) -> Option<Runnin
     };
     let decoys = DecoySet::from_registry(&registry);
     shared.decoys.store(decoys.len(), Ordering::SeqCst);
-    if decoys.is_empty() {
+    if decoys.is_empty() && !config.watch_documents {
         return fail(
             format!(
                 "no decoys in {}; plant some with `poisav decoys plant --service --dir <folder>` or set DecoyFolders",
@@ -305,9 +309,21 @@ fn start_sensor(config: &Config, shared: &Shared, log: &Logger) -> Option<Runnin
         ignore_pids: vec![std::process::id()],
         ..Default::default()
     };
-    match Sensor::start(EtwSource::new(), decoys, VolumeMap::from_system(), options) {
+    let volumes = VolumeMap::from_system();
+    let changes = config
+        .watch_documents
+        .then(|| ChangeTracker::new(volumes.clone(), ChangeOptions::default()));
+    let tracker = Tracker::new(decoys, volumes, options);
+    match Sensor::start_with_changes(EtwSource::new(), tracker, changes) {
         Ok(running) => {
-            log.note(&format!("sensor started, watching {count} decoys"));
+            log.note(&format!(
+                "sensor started, watching {count} decoys{}",
+                if config.watch_documents {
+                    " and all documents"
+                } else {
+                    ""
+                }
+            ));
             if let Ok(mut p) = shared.sensor_problem.lock() {
                 *p = None;
             }
@@ -498,6 +514,9 @@ pub fn run(
     let mut last_attempt = Instant::now();
     let mut lost_reported = 0u64;
     let mut last_lost_event = Instant::now() - LOST_EVENTS_EVERY;
+    let (damage_tx, damage_rx) = std::sync::mpsc::channel();
+    let inspector = Inspector::new(damage_tx);
+    let mut skipped_reported: Option<Instant> = None;
     while !stop.load(Ordering::SeqCst) {
         if shared.reload.swap(false, Ordering::SeqCst) {
             log.note("decoy registry changed; restarting the sensor");
@@ -509,7 +528,10 @@ pub fn run(
         let mut events = Vec::new();
         match &sensor {
             Some((s, rx)) => {
-                match rx.recv_timeout(Duration::from_millis(500)) {
+                // Results of a document check arrive on another channel, so look
+                // there again soon while one is running.
+                let wait = if inspector.is_busy() { 20 } else { 500 };
+                match rx.recv_timeout(Duration::from_millis(wait)) {
                     Ok(first) => {
                         events.push(first);
                         events.extend(rx.try_iter().take(1023));
@@ -555,8 +577,27 @@ pub fn run(
         let Ok(mut p) = pipeline.lock() else {
             return Err("the pipeline lock was poisoned".into());
         };
-        for event in &events {
-            p.handle(event);
+        for event in events {
+            match event {
+                SensorEvent::Decoy(access) => {
+                    p.handle(&access);
+                }
+                SensorEvent::MassChange(change) => {
+                    let pid = change.pid;
+                    if !inspector.check(change, p.process_started(pid))
+                        && skipped_reported.is_none_or(|t| t.elapsed() >= LOST_EVENTS_EVERY)
+                    {
+                        skipped_reported = Some(Instant::now());
+                        problem(
+                            &log,
+                            format!("Process {pid} changed many documents, but they were not checked because earlier checks are still running. Decoys still work."),
+                        );
+                    }
+                }
+            }
+        }
+        for found in damage_rx.try_iter() {
+            p.handle_damage(&found);
         }
         p.tick(now_ms());
         update_watch_only(&config, installed, &clock, &shared, &mut p, &log);

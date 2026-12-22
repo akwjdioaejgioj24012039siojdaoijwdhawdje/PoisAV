@@ -54,6 +54,7 @@ Every incident event (2000–2107, 4000) has `incident`, `pid` and `image`.
 | 1100 | Information | `decoys_planted` | Decoys were planted (by an admin or for a policy decoy folder). | `folder`, `count`, `decoys` |
 | 1101 | Warning | `decoy_integrity` | A decoy is missing, changed or unreadable when checked. | `decoy`, `problem` |
 | 2000 | Information | `decoy_access` | A process touched a decoy and opened or escalated an incident. Not logged for every access: repeats inside an incident are counted, not logged. | `decoy`, `access`, `decision`, `reasons` |
+| 2001 | Warning | `documents_damaged` | A process changed many ordinary documents and they no longer look like documents (see [document-damage.md](document-damage.md)). Opens or escalates an incident, unless the process has already exited and its id was reused. | `damaged`, `access`, `decision`, `reasons` |
 | 2100 | Warning | `incident_opened` | The trust engine decided to act (any decision except ignore). The message names the reason that decided it, the same one `poisav incidents` shows. | `decoy`, `decision`, `escalated`, `accesses`, `deciding_reason`, `reasons` |
 | 2101 | Information | `process_suspended` | The process tree was frozen. | `processes` |
 | 2102 | Warning | `needs_decision` | Frozen and waiting for an administrator (`poisav decide <id> kill\|resume`). | `timeout_secs`, `on_timeout` (`StaySuspended` or `Resume`), `reasons` |

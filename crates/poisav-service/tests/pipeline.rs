@@ -12,8 +12,9 @@ use poisav_response::{
     AutostartEntry, AutostartLocation, AutostartStore, Guard, Hive, OsError, ProcessEntry,
     ProcessOps, Quarantine, Responder, ResponseOptions, TcpConnection, TimeoutAction, Undo,
 };
-use poisav_sensor_etw::{AccessKind, DecoyAccess};
+use poisav_sensor_etw::{AccessKind, DecoyAccess, MassChange};
 use poisav_service::api::{self, Context, Request, Shared};
+use poisav_service::damage::{Damage, Inspection};
 use poisav_service::events::{Event, MemorySink};
 use poisav_service::incidents::{Level, Observation, State};
 use poisav_service::pipeline::{next_incident_id, Choice, Pipeline, PipelineSettings};
@@ -315,7 +316,74 @@ fn access(pid: u32, decoy: usize, kind: AccessKind) -> DecoyAccess {
     }
 }
 
+/// A finished check that found `n` damaged documents.
+fn damage(pid: u32, started: u64, n: usize) -> Inspection {
+    let documents: Vec<PathBuf> = (0..n)
+        .map(|i| PathBuf::from(format!(r"C:\Users\user\Documents\{i}.docx.locked")))
+        .collect();
+    Inspection {
+        change: MassChange {
+            pid,
+            tid: pid + 1,
+            changed: 10,
+            documents: documents.clone(),
+            timestamp: SystemTime::now(),
+        },
+        started: Some(started),
+        damage: Damage {
+            checked: 10,
+            damaged: documents,
+        },
+    }
+}
+
 // ---------- tests ----------
+
+#[test]
+fn a_program_damaging_documents_is_frozen_without_touching_a_decoy() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    let h = f.pipeline.handle_damage(&damage(2000, 20, 8)).unwrap();
+    assert_eq!(h.level, Level::SuspendAndAsk);
+    assert_eq!(f.os.suspended(2000), 1);
+    assert!(f.os.alive(2000), "frozen, not killed");
+    let inc = f.pipeline.incident(h.incident).unwrap();
+    assert_eq!(inc.state, State::AwaitingUser);
+    assert_eq!((inc.damaged.len(), inc.distinct_decoys), (8, 0));
+    assert_eq!(f.events.codes(), vec![2001, 2100, 2101, 2102]);
+    assert!(opened_event(&f.events.events())
+        .message
+        .contains("damaged at least 8 documents"));
+    f.pipeline.decide(h.incident, Choice::Kill).unwrap();
+    assert!(!f.os.alive(2000));
+}
+
+#[test]
+fn too_little_damage_is_ignored() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    assert_eq!(f.pipeline.handle_damage(&damage(2000, 20, 4)), None);
+    assert!(f.events.codes().is_empty());
+}
+
+#[test]
+fn damage_and_then_a_decoy_is_one_incident_and_a_kill() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    f.pipeline.handle_damage(&damage(2000, 20, 8)).unwrap();
+    let h = f.pipeline.handle(&access(2000, 1, AccessKind::Write));
+    assert_eq!(h.observation, Observation::Escalate(1));
+    assert!(!f.os.alive(2000));
+}
+
+#[test]
+fn damage_found_late_never_freezes_a_process_that_reused_the_id() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, EDITOR, 99);
+    assert_eq!(f.pipeline.handle_damage(&damage(2000, 20, 8)), None);
+    assert_eq!(f.os.suspended(2000), 0);
+    assert_eq!(f.events.codes(), vec![2001], "still reported");
+}
 
 /// The last incident-opened (2100) event.
 fn opened_event(events: &[Event]) -> Event {

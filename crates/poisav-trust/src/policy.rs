@@ -23,12 +23,25 @@ pub enum Access {
     Rename,
     /// Deleted it.
     Delete,
+    /// Damaged many documents that are not decoys (see `poisav_service::damage`).
+    Damage,
 }
 
 impl Access {
+    /// What it was done to, for messages.
+    fn target(self) -> &'static str {
+        match self {
+            Access::Damage => "many documents",
+            _ => "the decoy",
+        }
+    }
+
     /// Write, rename and delete change or destroy the file.
     pub fn is_destructive(self) -> bool {
-        matches!(self, Access::Write | Access::Rename | Access::Delete)
+        matches!(
+            self,
+            Access::Write | Access::Rename | Access::Delete | Access::Damage
+        )
     }
 }
 
@@ -40,6 +53,7 @@ impl fmt::Display for Access {
             Access::Write => "wrote to",
             Access::Rename => "renamed",
             Access::Delete => "deleted",
+            Access::Damage => "damaged",
         })
     }
 }
@@ -123,9 +137,10 @@ pub fn decide(f: &Facts) -> Verdict {
     // who is really responsible.
     if matches!(f.pid, Some(0 | 4)) {
         reasons.push(format!(
-            "process {} is the Windows kernel (System); it {} the decoy, possibly on behalf of another program. This needs more context (for example the program that opened the file) before acting",
+            "process {} is the Windows kernel (System); it {} {}, possibly on behalf of another program. This needs more context (for example the program that opened the file) before acting",
             f.pid.unwrap_or_default(),
-            f.access
+            f.access,
+            f.access.target()
         ));
         return Verdict::from_last(Decision::Warn, reasons);
     }
@@ -133,8 +148,9 @@ pub fn decide(f: &Facts) -> Verdict {
     let (Some(image), Some(signature), Some(location)) = (&f.image, &f.signature, &f.location)
     else {
         reasons.push(format!(
-            "an unidentified program {} the decoy: its executable could not be found (it may have exited, or be protected)",
-            f.access
+            "an unidentified program {} {}: its executable could not be found (it may have exited, or be protected)",
+            f.access,
+            f.access.target()
         ));
         return Verdict::from_last(Decision::SuspendAndAsk, reasons);
     };
@@ -146,8 +162,9 @@ pub fn decide(f: &Facts) -> Verdict {
         ));
         if f.access.is_destructive() {
             reasons.push(format!(
-                "it {} the decoy, and the allowlist only covers opening and reading: malware may be running inside this program",
-                f.access
+                "it {} {}, and the allowlist only covers opening and reading: malware may be running inside this program",
+                f.access,
+                f.access.target()
             ));
             return Verdict::from_last(Decision::Warn, reasons);
         }
@@ -186,6 +203,15 @@ pub fn decide(f: &Facts) -> Verdict {
         LocationClass::Protected { root } => {
             reasons.push(format!("it is installed in a protected folder ({root})"));
         }
+    }
+    // Damage is judged from file contents, which is strong evidence but not as clear
+    // as touching a decoy, so even an untrusted program is frozen rather than killed:
+    // that stops the damage, and a wrong call can be undone.
+    if f.access == Access::Damage {
+        reasons.push(
+            "it changed many documents in a short time and they no longer look like documents, which is what ransomware does".into(),
+        );
+        return Verdict::from_last(Decision::SuspendAndAsk, reasons);
     }
     reasons.push(format!("it {} a decoy file", f.access));
 
@@ -289,6 +315,24 @@ mod tests {
                 .deciding_reason
                 .contains("only covers opening and reading"));
         }
+    }
+
+    #[test]
+    fn damaging_documents_freezes_any_program_that_is_not_allowlisted() {
+        for sig in [signed(), SignatureStatus::Unsigned] {
+            for loc in [protected(), writable()] {
+                for parent in [false, true] {
+                    let mut f = facts(sig.clone(), loc.clone(), Access::Damage);
+                    f.parent_is_explorer = parent;
+                    let v = decide(&f);
+                    assert_eq!(v.decision, Decision::SuspendAndAsk);
+                    assert!(v.deciding_reason.contains("no longer look like documents"));
+                }
+            }
+        }
+        let mut f = facts(signed(), protected(), Access::Damage);
+        f.allow_rule = Some("Windows Explorer".into());
+        assert_eq!(d(&f), Decision::Warn);
     }
 
     #[test]

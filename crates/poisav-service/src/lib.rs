@@ -25,6 +25,7 @@ pub mod acl;
 pub mod api;
 pub mod clock;
 pub mod config;
+pub mod damage;
 pub mod events;
 #[cfg(windows)]
 pub mod host;

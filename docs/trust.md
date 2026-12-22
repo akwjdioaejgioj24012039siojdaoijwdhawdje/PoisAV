@@ -125,6 +125,8 @@ Any program can be called `explorer.exe`. A signature alone isn't enough either:
 | 6 | parent is the genuine Explorer (open or read only) | **Warn** |
 | 7 | anything else (signed, protected, not allowlisted) | **SuspendAndAsk** |
 
+One more access, `Damage`, means the process damaged many ordinary documents ([document-damage.md](document-damage.md)). Rows 1 to 3 apply to it (an allowlisted program gets **Warn**); everything else is **SuspendAndAsk**, never a kill.
+
 Notes:
 
 - **Row 1.** Kernel-File events are sometimes credited to the System process for work it does on behalf of others, such as cache write-backs and closing files after the last handle goes. The kernel can't be suspended or killed, and the event says nothing about who is really responsible. The response layer will need to link the event to the process that opened the file.

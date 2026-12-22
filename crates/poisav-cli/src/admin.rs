@@ -332,6 +332,8 @@ log_max_file_mb = 10
 log_max_total_mb = 200
 # Also act on plain opens of a decoy (no read or write). Noisy.
 report_opens = false
+# Also freeze programs that damage many ordinary documents, not only decoys.
+watch_documents = true
 # How long a "suspend and ask" waits for `poisav decide`, in seconds.
 ask_timeout_secs = 120
 # What happens when nobody answers: "stay_suspended" or "resume".
