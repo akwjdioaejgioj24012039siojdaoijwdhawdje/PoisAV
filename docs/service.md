@@ -41,7 +41,7 @@ An incident's state is one of:
 |---|---|
 | `logged` | Ignore: allowlisted, logged only |
 | `watch_only` | watch-only mode: what would have happened was logged |
-| `warned` | frozen for evidence, then resumed |
+| `warned` | evidence saved, left running |
 | `awaiting_user` | frozen, waiting for `poisav decide` |
 | `timed_out_suspended` | nobody answered in time; still frozen (the default) |
 | `resumed` | resumed by an administrator, or after the timeout if so configured |
@@ -68,6 +68,10 @@ An incident's state is one of:
 | `autostart_cleanup` | `true` | remove the killed program's autostart entries |
 | `report_opens` | `false` | also act on plain opens (noisy) |
 | `watch_documents` | `true` | also freeze programs that damage many ordinary documents ([document-damage.md](document-damage.md)) |
+| `scan_programs` | `true` | check programs and scripts against known malware ([scanning.md](scanning.md)) |
+| `rules_dir` | `Rules` | hash lists and YARA rules for that |
+| `scan_max_mb` | `100` | how much of a large file is searched; the rest is only hashed |
+| `clamd_port` | not set | also ask the ClamAV daemon on this port of this PC |
 | `ask_timeout_secs` | `120` | how long a "suspend and ask" waits |
 | `on_timeout` | `"stay_suspended"` | or `"resume"` |
 | `dedup_window_secs` | `600` | see above |

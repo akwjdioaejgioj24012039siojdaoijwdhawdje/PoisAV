@@ -12,11 +12,30 @@ pub trait Quarantine {
     /// Quarantines `image`; `reason` says why, for the record. Returns a
     /// description of what was done.
     fn quarantine(&self, image: &Path, reason: &str) -> Result<String, String>;
+
+    /// Like [`quarantine`](Self::quarantine), but only if the file's contents still
+    /// have this SHA-256, so a file swapped after it was scanned isn't taken.
+    fn quarantine_exact(
+        &self,
+        file: &Path,
+        _sha256: &[u8; 32],
+        reason: &str,
+    ) -> Result<String, String> {
+        self.quarantine(file, reason)
+    }
 }
 
 impl<Q: Quarantine + ?Sized> Quarantine for Box<Q> {
     fn quarantine(&self, image: &Path, reason: &str) -> Result<String, String> {
         (**self).quarantine(image, reason)
+    }
+    fn quarantine_exact(
+        &self,
+        file: &Path,
+        sha256: &[u8; 32],
+        reason: &str,
+    ) -> Result<String, String> {
+        (**self).quarantine_exact(file, sha256, reason)
     }
 }
 

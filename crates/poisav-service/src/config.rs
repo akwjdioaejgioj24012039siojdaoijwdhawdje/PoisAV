@@ -98,6 +98,14 @@ pub struct Config {
     pub report_opens: bool,
     /// Also watch for programs that damage many documents, decoys or not.
     pub watch_documents: bool,
+    /// Check programs and scripts against known malware (see `docs/scanning.md`).
+    pub scan_programs: bool,
+    /// Folder with hash lists and YARA rules for that.
+    pub rules_dir: PathBuf,
+    /// How much of a large file is searched. The rest is only hashed.
+    pub scan_max_mb: u64,
+    /// Also ask the ClamAV daemon listening on this port of this computer.
+    pub clamd_port: Option<u16>,
     /// How long a "suspend and ask" waits for an answer.
     pub ask_timeout: Duration,
     /// What happens when nobody answers. Never "kill".
@@ -132,6 +140,10 @@ struct RawConfig {
     log_max_total_mb: Option<u64>,
     report_opens: Option<bool>,
     watch_documents: Option<bool>,
+    scan_programs: Option<bool>,
+    rules_dir: Option<PathBuf>,
+    scan_max_mb: Option<u64>,
+    clamd_port: Option<u16>,
     ask_timeout_secs: Option<u64>,
     on_timeout: Option<OnTimeout>,
     dedup_window_secs: Option<u64>,
@@ -198,6 +210,12 @@ impl Config {
                     "log_max_total_mb" => self.log_max_total_mb.to_string(),
                     "report_opens" => self.report_opens.to_string(),
                     "watch_documents" => self.watch_documents.to_string(),
+                    "scan_programs" => self.scan_programs.to_string(),
+                    "rules_dir" => path(&self.rules_dir),
+                    "scan_max_mb" => self.scan_max_mb.to_string(),
+                    "clamd_port" => self
+                        .clamd_port
+                        .map_or("(ClamAV not used)".to_string(), |p| p.to_string()),
                     "ask_timeout_secs" => self.ask_timeout.as_secs().to_string(),
                     "on_timeout" => match self.on_timeout {
                         TimeoutAction::StaySuspended => "stay_suspended".to_string(),
@@ -244,6 +262,12 @@ impl Config {
         if raw.log_max_file_mb == Some(0) || raw.log_max_total_mb == Some(0) {
             return Err("log size limits must be at least 1 MB".into());
         }
+        if raw.scan_max_mb == Some(0) {
+            return Err("scan_max_mb must be at least 1".into());
+        }
+        if raw.clamd_port == Some(0) {
+            return Err("clamd_port must be a port number, usually 3310".into());
+        }
         Ok(Config::resolve(raw, data_dir))
     }
 
@@ -268,7 +292,7 @@ impl Config {
     }
 
     /// Every setting's name, as written in `config.toml`.
-    pub const SETTINGS: [&'static str; 21] = [
+    pub const SETTINGS: [&'static str; 25] = [
         "registry",
         "vault_dir",
         "evidence_dir",
@@ -285,6 +309,10 @@ impl Config {
         "log_max_total_mb",
         "report_opens",
         "watch_documents",
+        "scan_programs",
+        "rules_dir",
+        "scan_max_mb",
+        "clamd_port",
         "ask_timeout_secs",
         "on_timeout",
         "dedup_window_secs",
@@ -328,6 +356,10 @@ impl Config {
         from_file("log_max_total_mb", raw.log_max_total_mb.is_some());
         from_file("report_opens", raw.report_opens.is_some());
         from_file("watch_documents", raw.watch_documents.is_some());
+        from_file("scan_programs", raw.scan_programs.is_some());
+        from_file("rules_dir", raw.rules_dir.is_some());
+        from_file("scan_max_mb", raw.scan_max_mb.is_some());
+        from_file("clamd_port", raw.clamd_port.is_some());
         from_file("ask_timeout_secs", raw.ask_timeout_secs.is_some());
         from_file("on_timeout", raw.on_timeout.is_some());
         from_file("dedup_window_secs", raw.dedup_window_secs.is_some());
@@ -359,6 +391,10 @@ impl Config {
             log_max_total_mb: raw.log_max_total_mb.unwrap_or(200),
             report_opens: raw.report_opens.unwrap_or(false),
             watch_documents: raw.watch_documents.unwrap_or(true),
+            scan_programs: raw.scan_programs.unwrap_or(true),
+            rules_dir: path(raw.rules_dir, "Rules"),
+            scan_max_mb: raw.scan_max_mb.unwrap_or(100),
+            clamd_port: raw.clamd_port,
             ask_timeout: Duration::from_secs(raw.ask_timeout_secs.unwrap_or(120)),
             on_timeout: match raw.on_timeout {
                 Some(OnTimeout::Resume) => TimeoutAction::Resume,
@@ -395,6 +431,9 @@ mod tests {
         assert_eq!(c.origin("watch_only_days"), Origin::Default);
         assert!(!c.report_opens);
         assert!(c.watch_documents);
+        assert!(c.scan_programs);
+        assert_eq!(c.rules_dir, base().join("Rules"));
+        assert_eq!((c.scan_max_mb, c.clamd_port), (100, None));
         assert_eq!(c.ask_timeout, Duration::from_secs(120));
         assert_eq!(c.on_timeout, TimeoutAction::StaySuspended);
         assert_eq!(c.dedup_window, Duration::from_secs(600));
@@ -415,6 +454,10 @@ autostart_cleanup = false
 log_retention_days = 90
 report_opens = true
 watch_documents = false
+scan_programs = false
+rules_dir = 'D:\rules'
+scan_max_mb = 5
+clamd_port = 3310
 ask_timeout_secs = 30
 on_timeout = "resume"
 dedup_window_secs = 5
@@ -439,6 +482,9 @@ pipe_name = '\\.\pipe\PoisAV-test'
         assert_eq!(c.origin("log_max_file_mb"), Origin::Default);
         assert!(c.report_opens);
         assert!(!c.watch_documents);
+        assert!(!c.scan_programs);
+        assert_eq!(c.rules_dir, PathBuf::from(r"D:\rules"));
+        assert_eq!((c.scan_max_mb, c.clamd_port), (5, Some(3310)));
         assert_eq!(c.ask_timeout, Duration::from_secs(30));
         assert_eq!(c.on_timeout, TimeoutAction::Resume);
         assert_eq!(c.dedup_window, Duration::from_secs(5));
@@ -458,6 +504,8 @@ pipe_name = '\\.\pipe\PoisAV-test'
         // There is deliberately no way to kill on timeout.
         assert!(Config::parse(r#"on_timeout = "kill""#, &base()).is_err());
         assert!(Config::parse("max_incidents = 0", &base()).is_err());
+        assert!(Config::parse("scan_max_mb = 0", &base()).is_err());
+        assert!(Config::parse("clamd_port = 0", &base()).is_err());
     }
 
     #[test]

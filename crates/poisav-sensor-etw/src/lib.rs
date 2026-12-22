@@ -21,6 +21,7 @@ mod decoy_set;
 mod error;
 mod event;
 mod paths;
+mod programs;
 mod sensor;
 mod tracker;
 
@@ -34,7 +35,8 @@ pub use decoy_set::DecoySet;
 pub use error::{Result, SensorError};
 pub use event::{AccessKind, DecoyAccess, EventHeader, RawFileEvent, RawKind};
 pub use paths::{normalize_dos_path, VolumeMap};
-pub use sensor::{EventSource, RawHandler, Sensor, SensorEvent};
+pub use programs::{ProgramOptions, ProgramSeen, ProgramTracker};
+pub use sensor::{Detectors, EventSource, RawHandler, Sensor, SensorEvent};
 pub use tracker::{SensorOptions, Tracker};
 
 #[cfg(windows)]

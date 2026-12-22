@@ -9,7 +9,7 @@
 //!    happens while PoisAV looks.
 //! 3. **Collect evidence**: executable, hash, signer, command line, parents, user,
 //!    network connections ([`evidence`]).
-//! 4. **Apply the decision** from the trust engine: resume (Warn), stay frozen and
+//! 4. **Apply the decision** from the trust engine: stay frozen and
 //!    ask (SuspendAndAsk), or terminate the tree, remove autostart entries for the
 //!    same executable ([`autostart`]) and hand it to quarantine (Kill).
 //!

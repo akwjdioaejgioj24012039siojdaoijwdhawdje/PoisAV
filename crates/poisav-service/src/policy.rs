@@ -12,6 +12,8 @@
 //! | `ExtraAllowlist` | REG_SZ (file path) | `extra_allowlist` |
 //! | `DisableAutostartCleanup` | DWORD 0/1 | `autostart_cleanup` (inverted) |
 //! | `LogRetentionDays` | DWORD | `log_retention_days` |
+//! | `ScanPrograms` | DWORD 0/1 | `scan_programs` |
+//! | `ClamdPort` | DWORD (0: ClamAV not used) | `clamd_port` |
 //!
 //! Reading the policy is done through [`PolicySource`], so precedence is
 //! tested with [`MapPolicy`] instead of the real registry.
@@ -81,6 +83,8 @@ pub fn apply(config: &mut Config, policy: &dyn PolicySource) -> Vec<String> {
     let watch_only_days = dword("WatchOnlyDays");
     let disable_cleanup = dword("DisableAutostartCleanup");
     let retention = dword("LogRetentionDays");
+    let scan_programs = dword("ScanPrograms");
+    let clamd_port = dword("ClamdPort");
     if let Some(v) = watch_only {
         config.watch_only = Some(v != 0);
         config.set_origin("watch_only", Origin::Policy);
@@ -96,6 +100,18 @@ pub fn apply(config: &mut Config, policy: &dyn PolicySource) -> Vec<String> {
     if let Some(v) = retention {
         config.log_retention_days = v;
         config.set_origin("log_retention_days", Origin::Policy);
+    }
+    if let Some(v) = scan_programs {
+        config.scan_programs = v != 0;
+        config.set_origin("scan_programs", Origin::Policy);
+    }
+    match clamd_port.map(u16::try_from) {
+        Some(Ok(port)) => {
+            config.clamd_port = (port != 0).then_some(port);
+            config.set_origin("clamd_port", Origin::Policy);
+        }
+        Some(Err(_)) => warnings.push("policy ClamdPort is not a port number; ignored".into()),
+        None => {}
     }
     match policy.get("DecoyFolders") {
         Some(PolicyValue::MultiString(folders)) => {

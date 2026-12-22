@@ -105,6 +105,8 @@ fn admx_writes_exactly_the_values_the_service_reads() {
         "ExtraAllowlist",
         "DisableAutostartCleanup",
         "LogRetentionDays",
+        "ScanPrograms",
+        "ClamdPort",
     ]
     .into_iter()
     .map(str::to_string)

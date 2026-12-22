@@ -4,7 +4,7 @@
 #![cfg(windows)]
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use poisav_decoys::{DecoyManager, PlantOutcome, Registry};
 use poisav_response::{
-    Quarantine, Responder, ResponseOptions, StubQuarantine, WindowsAutostarts, WindowsOps,
+    ProcessOps, Quarantine, Responder, ResponseOptions, StubQuarantine, WindowsAutostarts,
+    WindowsOps,
 };
 use poisav_sensor_etw::{
-    ChangeOptions, ChangeTracker, DecoySet, EtwSource, Sensor, SensorEvent, SensorOptions, Tracker,
-    VolumeMap,
+    ChangeOptions, ChangeTracker, DecoySet, Detectors, EtwSource, ProgramOptions, ProgramTracker,
+    Sensor, SensorEvent, SensorOptions, Tracker, VolumeMap,
 };
 use poisav_trust::{Allowlist, WindowsVerifier};
 use poisav_vault::{Dpapi, Scope, Vault};
@@ -34,6 +35,7 @@ use crate::jsonlog::{JsonLog, Limits};
 use crate::pipe::{PipeServer, SERVICE_PIPE_SDDL};
 use crate::pipeline::{next_incident_id, now_ms, Pipeline, PipelineSettings};
 use crate::policy::{watch_only_state, watch_only_update, InstallState, RegistryPolicy};
+use crate::scanning::{ScanSettings, Scanned, Scanning};
 use crate::{format_utc, SERVICE_NAME};
 
 /// The pipeline with the real Windows parts.
@@ -46,6 +48,9 @@ const SENSOR_RETRY: Duration = Duration::from_secs(30);
 const LOST_EVENTS_EVERY: Duration = Duration::from_secs(60);
 /// Decoys planted in each policy folder that has none.
 const DECOYS_PER_FOLDER: usize = 5;
+/// Tries to deal with malware that is in use or about to start, and the time between.
+const SCAN_TRIES: u32 = 6;
+const SCAN_RETRY: Duration = Duration::from_secs(1);
 
 /// Where everything is reported: the Event Log, the JSON-lines log, and the
 /// console in `--console` mode.
@@ -166,7 +171,8 @@ fn build_pipeline(
             Err(e) => problem(log, format!("Extra allowlist ignored: {e}")),
         }
     }
-    let trust = Arc::new(poisav_trust::system_engine(Some(allowlist)));
+    let trust =
+        Arc::new(poisav_trust::system_engine(Some(allowlist)).with_own_programs(&own_programs()));
     let quarantine: Box<dyn Quarantine + Send> = match Vault::open(
         &config.vault_dir,
         &Dpapi {
@@ -267,6 +273,111 @@ fn keep_decoy_folders(config: &Config, log: &Logger) {
     }
 }
 
+/// Folders where programs are not checked, or only when they change.
+fn program_options(data_dir: &Path) -> ProgramOptions {
+    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let windows = var("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let protected: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+        .into_iter()
+        .filter_map(var)
+        .chain([
+            format!(r"{windows}\System32"),
+            format!(r"{windows}\SysWOW64"),
+        ])
+        .collect();
+    ProgramOptions::new(&windows, &protected, &data_dir.to_string_lossy())
+}
+
+/// Whether the connection from `ours` to `port` ends at a clamd that an administrator
+/// set up. Any user's program can listen on a free port, or start clamd itself with
+/// made-up signatures, and could then have harmless files quarantined. So the other end
+/// must be `clamd.exe` from a protected folder, running as a service (session 0).
+/// Looking at the connection, not at who listens, leaves no moment to slip in.
+fn check_clamd(ours: std::net::SocketAddr, port: u16) -> Result<(), String> {
+    let theirs = format!("127.0.0.1:{port}");
+    let owner = WindowsOps.processes().into_iter().find(|p| {
+        p.name.eq_ignore_ascii_case("clamd.exe")
+            && WindowsOps
+                .tcp_connections(p.pid)
+                .iter()
+                .any(|c| c.local == theirs && c.remote == ours.to_string())
+    });
+    let Some(owner) = owner else {
+        return Err(format!(
+            "the program listening on {theirs} is not clamd.exe"
+        ));
+    };
+    let protected = WindowsOps.image_path(owner.pid).is_some_and(|i| {
+        poisav_trust::Locations::from_env()
+            .classify(&i)
+            .is_protected()
+    });
+    if !protected {
+        return Err(
+            "clamd.exe is not in a protected folder such as Program Files, so it isn't trusted"
+                .into(),
+        );
+    }
+    if WindowsOps.session_id(owner.pid) != Some(0) {
+        return Err("clamd.exe doesn't run as a Windows service, so it isn't trusted".into());
+    }
+    Ok(())
+}
+
+/// The service and the command-line tool next to it.
+fn own_programs() -> Vec<PathBuf> {
+    std::env::current_exe().map_or(Vec::new(), |p| vec![p.with_file_name("poisav.exe"), p])
+}
+
+/// The files of all running programs, as the sensor writes paths.
+fn running_programs() -> Vec<PathBuf> {
+    let files: std::collections::BTreeSet<String> = WindowsOps
+        .processes()
+        .iter()
+        .filter_map(|p| WindowsOps.image_path(p.pid))
+        .map(|p| p.to_string_lossy().to_lowercase())
+        .collect();
+    files.into_iter().map(PathBuf::from).collect()
+}
+
+/// Starts the known-malware scanner, if it is on.
+fn start_scanning(
+    config: &Config,
+    results: std::sync::mpsc::Sender<Scanned>,
+    log: &Logger,
+) -> Option<Scanning> {
+    if !config.scan_programs {
+        return None;
+    }
+    let settings = ScanSettings {
+        rules_dir: config.rules_dir.clone(),
+        clamd_port: config.clamd_port,
+        clamd_check: Some(check_clamd),
+        max_bytes: config.scan_max_mb.saturating_mul(1024 * 1024),
+        own_programs: own_programs(),
+        running: Some(running_programs),
+    };
+    let scanning = match Scanning::start(settings, results) {
+        Ok(s) => s,
+        Err(e) => {
+            problem(
+                log,
+                format!("The known-malware scanner could not start: {e}"),
+            );
+            return None;
+        }
+    };
+    let status = scanning.status();
+    for p in &status.problems {
+        problem(log, format!("Scanner rules: {p}"));
+    }
+    log.note(&format!(
+        "scanner started with {} hashes and {} YARA rules",
+        status.hashes, status.yara_rules
+    ));
+    Some(scanning)
+}
+
 type Running = (Sensor<EtwSource>, Receiver<SensorEvent>);
 
 /// Loads the decoy registry and starts ETW. `None` (with the reason recorded in
@@ -294,7 +405,7 @@ fn start_sensor(config: &Config, shared: &Shared, log: &Logger) -> Option<Runnin
     };
     let decoys = DecoySet::from_registry(&registry);
     shared.decoys.store(decoys.len(), Ordering::SeqCst);
-    if decoys.is_empty() && !config.watch_documents {
+    if decoys.is_empty() && !config.watch_documents && !config.scan_programs {
         return fail(
             format!(
                 "no decoys in {}; plant some with `poisav decoys plant --service --dir <folder>` or set DecoyFolders",
@@ -313,8 +424,12 @@ fn start_sensor(config: &Config, shared: &Shared, log: &Logger) -> Option<Runnin
     let changes = config
         .watch_documents
         .then(|| ChangeTracker::new(volumes.clone(), ChangeOptions::default()));
+    let programs = config
+        .scan_programs
+        .then(|| ProgramTracker::new(volumes.clone(), program_options(&config.data_dir)));
     let tracker = Tracker::new(decoys, volumes, options);
-    match Sensor::start_with_changes(EtwSource::new(), tracker, changes) {
+    let detectors = Detectors { changes, programs };
+    match Sensor::start_with(EtwSource::new(), tracker, detectors) {
         Ok(running) => {
             log.note(&format!(
                 "sensor started, watching {count} decoys{}",
@@ -452,8 +567,10 @@ pub fn run(
     keep_decoy_folders(&config, &log);
 
     let mut built = build_pipeline(&config, wo.on, &log)?;
+    let (scan_tx, scan_rx) = std::sync::mpsc::channel();
     let shared = Arc::new(Shared {
         started_unix_ms: now_ms(),
+        scanner: start_scanning(&config, scan_tx, &log),
         ..Default::default()
     });
     if let Ok(mut s) = shared.settings.lock() {
@@ -517,6 +634,9 @@ pub fn run(
     let (damage_tx, damage_rx) = std::sync::mpsc::channel();
     let inspector = Inspector::new(damage_tx);
     let mut skipped_reported: Option<Instant> = None;
+    let mut scan_skipped: Option<Instant> = None;
+    let mut found: Vec<(Instant, Scanned, u32)> = Vec::new();
+    let mut watched_only = true;
     while !stop.load(Ordering::SeqCst) {
         if shared.reload.swap(false, Ordering::SeqCst) {
             log.note("decoy registry changed; restarting the sensor");
@@ -528,9 +648,14 @@ pub fn run(
         let mut events = Vec::new();
         match &sensor {
             Some((s, rx)) => {
-                // Results of a document check arrive on another channel, so look
+                // Results of a document check or a scan arrive on another channel, so look
                 // there again soon while one is running.
-                let wait = if inspector.is_busy() { 20 } else { 500 };
+                let scanning = shared.scanner.as_ref().is_some_and(Scanning::is_busy);
+                let wait = if inspector.is_busy() || scanning {
+                    20
+                } else {
+                    500
+                };
                 match rx.recv_timeout(Duration::from_millis(wait)) {
                     Ok(first) => {
                         events.push(first);
@@ -582,6 +707,16 @@ pub fn run(
                 SensorEvent::Decoy(access) => {
                     p.handle(&access);
                 }
+                SensorEvent::Program(seen) => {
+                    let full = shared.scanner.as_ref().is_some_and(|s| !s.add(seen));
+                    if full && scan_skipped.is_none_or(|t| t.elapsed() >= LOST_EVENTS_EVERY) {
+                        scan_skipped = Some(Instant::now());
+                        problem(
+                            &log,
+                            "So many programs changed at once that some were not scanned. They are scanned when they are next opened.".into(),
+                        );
+                    }
+                }
                 SensorEvent::MassChange(change) => {
                     let pid = change.pid;
                     if !inspector.check(change, p.process_started(pid))
@@ -599,8 +734,25 @@ pub fn run(
         for found in damage_rx.try_iter() {
             p.handle_damage(&found);
         }
+        let now = Instant::now();
+        found.extend(scan_rx.try_iter().map(|s| (now, s, 1)));
+        found.retain_mut(|(due, scanned, tries)| {
+            if *due > now {
+                return true;
+            }
+            let settled = p.handle_scan(scanned, *tries >= SCAN_TRIES);
+            *tries += 1;
+            *due = now + SCAN_RETRY;
+            !settled
+        });
         p.tick(now_ms());
         update_watch_only(&config, installed, &clock, &shared, &mut p, &log);
+        if watched_only && !p.watch_only() {
+            if let Some(s) = &shared.scanner {
+                s.scan_again(p.take_left_alone());
+            }
+        }
+        watched_only = p.watch_only();
         for e in p.flush() {
             problem(&log, e);
         }

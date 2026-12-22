@@ -6,6 +6,7 @@ members = [
     "crates/poisav-sensor-etw",
     "crates/poisav-trust",
     "crates/poisav-response",
+    "crates/poisav-scan",
     "crates/poisav-vault",
     "crates/poisav-service",
     "crates/poisav-cli",

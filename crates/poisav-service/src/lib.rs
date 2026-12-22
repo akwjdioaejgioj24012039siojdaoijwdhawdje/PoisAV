@@ -14,6 +14,7 @@
 //!
 //! - [`config`]: `%ProgramData%\PoisAV\config.toml`, with defaults.
 //! - [`incidents`]: one incident per process, not per access.
+//! - [`scanning`]: checks programs against known malware in the background.
 //! - [`pipeline`]: the chain above, over traits so it is tested with fakes.
 //! - [`acl`]: locks `%ProgramData%\PoisAV` to SYSTEM and Administrators.
 //! - `scm`: install, remove, start and stop the service (Windows).
@@ -35,6 +36,7 @@ pub mod jsonlog;
 pub mod pipe;
 pub mod pipeline;
 pub mod policy;
+pub mod scanning;
 #[cfg(windows)]
 pub mod scm;
 

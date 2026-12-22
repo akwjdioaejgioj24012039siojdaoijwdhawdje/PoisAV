@@ -236,6 +236,25 @@ mod tests {
             .is_some());
     }
 
+    /// Microsoft signs Defender's updates under either name (4.18.26110 came with the
+    /// first). Without a match, PoisAV would freeze Defender when it scans a decoy.
+    #[test]
+    fn defender_matches_with_both_of_its_signers() {
+        let list = Allowlist::parse(DEFAULT_ALLOWLIST, env).unwrap();
+        for folder in [
+            r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26110.10-0",
+            r"C:\Program Files\Windows Defender",
+        ] {
+            for signer in ["Microsoft Windows", "Microsoft Windows Publisher"] {
+                let path = format!(r"{folder}\MsMpEng.exe");
+                assert!(
+                    list.find(&path, &signed(signer)).is_some(),
+                    "{path} {signer}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn right_path_wrong_or_no_signer_does_not_match() {
         let list = Allowlist::parse(DEFAULT_ALLOWLIST, env).unwrap();

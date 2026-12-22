@@ -15,6 +15,7 @@ ctrlc = "3"
 poisav-decoys = { path = "../poisav-decoys" }
 poisav-trust = { path = "../poisav-trust" }
 poisav-response = { path = "../poisav-response" }
+poisav-scan = { path = "../poisav-scan" }
 poisav-sensor-etw = { path = "../poisav-sensor-etw" }
 poisav-service = { path = "../poisav-service" }
 poisav-vault = { path = "../poisav-vault" }

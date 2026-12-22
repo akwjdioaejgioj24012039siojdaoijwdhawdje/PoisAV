@@ -17,7 +17,8 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 - [x] Simulator and end-to-end tests: harmless fake ransomware (steal, encrypt, slow, undo) and admin-only tests of the whole chain, also run in CI (see [docs/testing.md](docs/testing.md))
 - [x] Installer: an MSI that sets up the service, locks down its data folder and takes the watch-only trial length and decoy folders as properties (see [docs/installer.md](docs/installer.md))
 - [x] Damaged-document detection: freezes a program that scrambles many ordinary files, even if it never touches a decoy (see [docs/document-damage.md](docs/document-damage.md))
-- [ ] Known-malware scanning, file recovery
+- [x] Known-malware scanning: hash lists, YARA rules and optionally ClamAV, all on the PC itself (`poisav scan`, see [docs/scanning.md](docs/scanning.md))
+- [ ] File recovery
 - [ ] Reports, notifications
 
 ## What it will do
@@ -57,6 +58,7 @@ cargo run -p poisav-cli -- decoys remove
 - `crates/poisav-trust`: trust checks based on code signer and install path
 - `crates/poisav-response`: suspends, collects evidence, kills and quarantines
 - `crates/poisav-vault`: encrypted quarantine
+- `crates/poisav-scan`: recognises known malware (hash lists, YARA-X, ClamAV client)
 - `crates/poisav-service`: the Windows service: pipeline, incident dedup, admin pipe API
 - `crates/poisav-cli`: the `poisav` admin command-line tool
 - `crates/poisav-simulator`: harmless fake ransomware, for tests only. It runs only in a folder marked with `.poisav-test-folder` and `--undo` reverses it ([docs/testing.md](docs/testing.md))

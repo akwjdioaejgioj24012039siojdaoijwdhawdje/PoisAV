@@ -213,10 +213,33 @@ impl Vault {
     /// Reading and deleting both go through that handle, so the file can't be
     /// swapped in between.
     pub fn quarantine(&self, path: &Path, reason: &str) -> Result<Item, VaultError> {
+        self.quarantine_if(path, None, reason)
+    }
+
+    /// Like [`quarantine`](Self::quarantine), but refuses a file whose contents don't
+    /// have this SHA-256. It is then left alone.
+    pub fn quarantine_exact(
+        &self,
+        path: &Path,
+        sha256: &[u8; 32],
+        reason: &str,
+    ) -> Result<Item, VaultError> {
+        self.quarantine_if(path, Some(sha256), reason)
+    }
+
+    fn quarantine_if(
+        &self,
+        path: &Path,
+        expected: Option<&[u8; 32]>,
+        reason: &str,
+    ) -> Result<Item, VaultError> {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let mut original = file::open_original(&path)?;
         let data = original.read_all(&path)?;
         let sha256 = hex::encode(Sha256::digest(&data));
+        if expected.is_some_and(|e| hex::encode(e) != sha256) {
+            return Err(VaultError::HashMismatch(path.display().to_string()));
+        }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -394,16 +417,38 @@ impl Vault {
 
 impl poisav_response::Quarantine for Vault {
     fn quarantine(&self, image: &Path, reason: &str) -> Result<String, String> {
-        Vault::quarantine(self, image, reason)
-            .map(|item| {
-                format!(
-                    "quarantined {} as item {} ({})",
-                    item.original_path.display(),
-                    item.id,
-                    item.original
-                )
-            })
-            .map_err(|e| e.to_string())
+        describe(Vault::quarantine(self, image, reason))
+    }
+    fn quarantine_exact(
+        &self,
+        file: &Path,
+        sha256: &[u8; 32],
+        reason: &str,
+    ) -> Result<String, String> {
+        let item =
+            Vault::quarantine_exact(self, file, sha256, reason).map_err(|e| e.to_string())?;
+        if let OriginalStatus::Remains { error } = &item.original {
+            // The caller tries again. A copy per try would fill the vault.
+            let _ = self.delete(&item.id);
+            return Err(format!("the file is still there: {error}"));
+        }
+        describe(Ok(item))
+    }
+}
+
+/// A file that could be copied but not deleted counts as a failure: it can still be
+/// started.
+fn describe(result: Result<Item, VaultError>) -> Result<String, String> {
+    let item = result.map_err(|e| e.to_string())?;
+    let what = format!(
+        "{} as item {} ({})",
+        item.original_path.display(),
+        item.id,
+        item.original
+    );
+    match item.original {
+        OriginalStatus::Remains { .. } => Err(format!("only copied {what}")),
+        _ => Ok(format!("quarantined {what}")),
     }
 }
 
@@ -465,6 +510,20 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), data);
         // Restored items leave the vault.
         assert!(v.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_swapped_after_the_scan_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault(dir.path());
+        let (path, data) = sample(dir.path());
+        let scanned: [u8; 32] = Sha256::digest(b"what was scanned").into();
+        let e = v.quarantine_exact(&path, &scanned, "test").unwrap_err();
+        assert!(matches!(e, VaultError::HashMismatch(_)), "{e}");
+        assert!(path.exists() && v.list().unwrap().is_empty());
+        let right: [u8; 32] = Sha256::digest(&data).into();
+        v.quarantine_exact(&path, &right, "test").unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

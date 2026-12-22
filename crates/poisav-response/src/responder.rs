@@ -64,7 +64,9 @@ pub enum Outcome {
     ProcessGone,
     /// Watch-only mode: nothing was done.
     WatchOnly,
-    /// Suspended, evidence taken, then resumed (Warn).
+    /// Evidence taken, and left running (Warn).
+    Warned,
+    /// Let go after being frozen.
     Resumed,
     /// Left suspended, waiting for the user (SuspendAndAsk).
     AwaitingUser,
@@ -233,7 +235,9 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
 
         if self.options.watch_only {
             let tree = self.allowed(&descendants_from(&self.os, &snapshot, &[pid]), &mut r.log);
-            r.log.push(format!("watch-only: would suspend {tree:?}"));
+            if decision != Decision::Warn {
+                r.log.push(format!("watch-only: would suspend {tree:?}"));
+            }
             let evidence = capture(
                 &self.os,
                 &self.trust,
@@ -244,7 +248,7 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
                 reasons,
             );
             match decision {
-                Decision::Warn => r.log.push("watch-only: would then resume".into()),
+                Decision::Warn => r.log.push("watch-only: would leave it running".into()),
                 Decision::SuspendAndAsk => r.log.push("watch-only: would then ask the user".into()),
                 Decision::Kill => {
                     r.log.push(format!("watch-only: would terminate {tree:?}"));
@@ -271,6 +275,24 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
             }
             r.evidence = Some(evidence);
             r.outcome = Outcome::WatchOnly;
+            return r;
+        }
+
+        // A warned program keeps running anyway, so freezing it would only be in the
+        // way: this may be Explorer, and its descendants are everything the person has
+        // open.
+        if decision == Decision::Warn {
+            r.evidence = Some(capture(
+                &self.os,
+                &self.trust,
+                pid,
+                &snapshot,
+                &descendants_from(&self.os, &snapshot, &[pid]),
+                &r.decision,
+                reasons,
+            ));
+            r.log.push("evidence captured; left running".into());
+            r.outcome = Outcome::Warned;
             return r;
         }
 
@@ -337,16 +359,6 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
         r.evidence = Some(evidence);
 
         match decision {
-            Decision::Warn => {
-                for &p in suspended.iter().rev() {
-                    match self.os.resume(p) {
-                        Ok(()) => r.log.push(format!("resumed process {p}")),
-                        Err(e) => r.log.push(format!("could not resume process {p}: {e}")),
-                    }
-                }
-                r.suspended.clear();
-                r.outcome = Outcome::Resumed;
-            }
             Decision::SuspendAndAsk => {
                 r.log.push(format!(
                     "left suspended; waiting up to {}s for the user (then: {:?})",
@@ -362,7 +374,7 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
                 r.outcome = Outcome::AwaitingUser;
             }
             Decision::Kill => self.kill(&tree, image, &mut r),
-            Decision::Ignore => unreachable!("handled above"),
+            Decision::Ignore | Decision::Warn => unreachable!("handled above"),
         }
         r
     }
@@ -575,15 +587,11 @@ mod tests {
     }
 
     #[test]
-    fn warn_suspends_captures_and_resumes() {
+    fn warn_captures_evidence_and_never_freezes() {
         let r = setup(false);
         let rep = r.respond(10, Decision::Warn, &["parent is Explorer".into()]);
-        assert_eq!(rep.outcome, Outcome::Resumed);
-        assert_eq!(r.os().count("suspend"), 3);
-        assert_eq!(r.os().count("resume"), 3);
-        for p in [10, 11, 12] {
-            assert_eq!(r.os().suspended(p), 0);
-        }
+        assert_eq!(rep.outcome, Outcome::Warned);
+        assert_eq!(r.os().count("suspend"), 0);
         let ev = rep.evidence.unwrap();
         assert_eq!(ev.tree, vec![10, 11, 12]);
         assert_eq!(ev.reasons, vec!["parent is Explorer"]);

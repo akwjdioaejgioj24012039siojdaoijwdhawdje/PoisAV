@@ -7,6 +7,7 @@ use crate::decoy_set::DecoySet;
 use crate::error::Result;
 use crate::event::{DecoyAccess, RawFileEvent};
 use crate::paths::VolumeMap;
+use crate::programs::{ProgramSeen, ProgramTracker};
 use crate::tracker::{SensorOptions, Tracker};
 
 /// Called for every raw event the source produces.
@@ -27,6 +28,17 @@ pub enum SensorEvent {
     Decoy(DecoyAccess),
     /// A process changed many documents.
     MassChange(MassChange),
+    /// A program or script appeared, changed or was opened.
+    Program(ProgramSeen),
+}
+
+/// What to look for besides decoy accesses.
+#[derive(Debug, Default)]
+pub struct Detectors {
+    /// Processes that change many documents.
+    pub changes: Option<ChangeTracker>,
+    /// Programs and scripts to check.
+    pub programs: Option<ProgramTracker>,
 }
 
 /// A running sensor. Dropping it stops the event source.
@@ -53,20 +65,22 @@ impl<S: EventSource> Sensor<S> {
         Ok((Sensor { source }, rx))
     }
 
-    /// Like [`start`](Self::start), and also reports processes that change many
-    /// documents if there is a `changes` tracker.
-    pub fn start_with_changes(
+    /// Like [`start`](Self::start), with more to look for.
+    pub fn start_with(
         mut source: S,
         mut tracker: Tracker,
-        mut changes: Option<ChangeTracker>,
+        mut detectors: Detectors,
     ) -> Result<(Self, Receiver<SensorEvent>)> {
         let (tx, rx) = mpsc::channel();
         source.start(Box::new(move |event| {
             if let Some(access) = tracker.handle(event) {
                 let _ = tx.send(SensorEvent::Decoy(access));
             }
-            if let Some(change) = changes.as_mut().and_then(|c| c.handle(event)) {
+            if let Some(change) = detectors.changes.as_mut().and_then(|c| c.handle(event)) {
                 let _ = tx.send(SensorEvent::MassChange(change));
+            }
+            if let Some(seen) = detectors.programs.as_mut().and_then(|p| p.handle(event)) {
+                let _ = tx.send(SensorEvent::Program(seen));
             }
         }))?;
         Ok((Sensor { source }, rx))

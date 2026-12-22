@@ -61,6 +61,10 @@ pub enum EventId {
     ResolvedByAdmin,
     /// 2107: nobody answered a question in time.
     DecisionTimedOut,
+    /// 2200: known malware was found in a file.
+    MalwareFound,
+    /// 2201: a file looks like something malware does. Nothing was done.
+    SuspiciousFile,
     /// 3000: ETW dropped events; some decoy accesses may have been missed.
     EtwEventsLost,
     /// 3001: the sensor could not start or stopped unexpectedly.
@@ -73,7 +77,7 @@ pub enum EventId {
 
 impl EventId {
     /// Every id, in order.
-    pub const ALL: [EventId; 19] = [
+    pub const ALL: [EventId; 21] = [
         EventId::ServiceStarted,
         EventId::ServiceStopped,
         EventId::WatchOnlyEnded,
@@ -89,6 +93,8 @@ impl EventId {
         EventId::FileQuarantined,
         EventId::ResolvedByAdmin,
         EventId::DecisionTimedOut,
+        EventId::MalwareFound,
+        EventId::SuspiciousFile,
         EventId::EtwEventsLost,
         EventId::SensorError,
         EventId::ServiceProblem,
@@ -113,6 +119,8 @@ impl EventId {
             EventId::FileQuarantined => 2105,
             EventId::ResolvedByAdmin => 2106,
             EventId::DecisionTimedOut => 2107,
+            EventId::MalwareFound => 2200,
+            EventId::SuspiciousFile => 2201,
             EventId::EtwEventsLost => 3000,
             EventId::SensorError => 3001,
             EventId::ServiceProblem => 3002,
@@ -137,11 +145,13 @@ impl EventId {
             | EventId::IncidentOpened
             | EventId::NeedsDecision
             | EventId::DecisionTimedOut
+            | EventId::SuspiciousFile
             | EventId::EtwEventsLost
             | EventId::WouldHaveActed => Severity::Warning,
-            EventId::ProcessKilled | EventId::SensorError | EventId::ServiceProblem => {
-                Severity::Error
-            }
+            EventId::ProcessKilled
+            | EventId::MalwareFound
+            | EventId::SensorError
+            | EventId::ServiceProblem => Severity::Error,
         }
     }
 }
@@ -474,6 +484,8 @@ mod tests {
             (EventId::DecoyIntegrity, 1101),
             (EventId::DecoyAccess, 2000),
             (EventId::DocumentsDamaged, 2001),
+            (EventId::MalwareFound, 2200),
+            (EventId::SuspiciousFile, 2201),
             (EventId::IncidentOpened, 2100),
             (EventId::ProcessSuspended, 2101),
             (EventId::NeedsDecision, 2102),
