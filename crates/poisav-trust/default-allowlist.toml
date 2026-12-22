@@ -29,5 +29,5 @@ path = '%ProgramFiles%\Windows Defender\{MsMpEng,MpDefenderCoreService,NisSrv}.e
 
 [[rule]]
 name = "Microsoft Defender (platform update)"
-signers = ["Microsoft Windows Publisher"]
+signers = ["Microsoft Windows", "Microsoft Windows Publisher"]
 path = '%ProgramData%\Microsoft\Windows Defender\Platform\*\{MsMpEng,MpDefenderCoreService,NisSrv}.exe'

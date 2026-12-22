@@ -83,6 +83,8 @@ This works without the service, only reports, and exits with 1 if something was 
 
 For each finding, and in `poisav quarantine list`, PoisAV prints a link to the file's page on VirusTotal. PoisAV never opens it. Whoever does sends VirusTotal the hash, not the file.
 
+The installed `poisav.exe` may read decoys, or scanning a folder that has some would get it stopped. A copy of it elsewhere, such as one you built yourself, is treated like any other program: use `poisav scan` on folders with decoys only from the installed one.
+
 ## Privacy
 
 Nothing leaves the computer: no file, no hash, no name. VirusTotal's free API is not used because its terms forbid antivirus products, and there are no other online lookups.

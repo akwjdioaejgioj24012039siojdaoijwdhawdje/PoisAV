@@ -34,6 +34,7 @@ pub struct TrustEngine<V: SignatureVerifier> {
     allowlist: Allowlist,
     locations: Locations,
     explorer: String,
+    own_programs: Vec<String>,
     cache: Mutex<HashMap<CacheKey, SignatureStatus>>,
 }
 
@@ -46,8 +47,20 @@ impl<V: SignatureVerifier> TrustEngine<V> {
             allowlist,
             locations,
             explorer: normalize(&explorer.to_string_lossy()),
+            own_programs: Vec::new(),
             cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// PoisAV's own programs. `poisav scan` reads every file in a folder, decoys
+    /// included, and has no signature for the allowlist to go by. They count as
+    /// allowlisted, but only in a folder that ordinary users can't write to.
+    pub fn with_own_programs(mut self, programs: &[PathBuf]) -> Self {
+        self.own_programs = programs
+            .iter()
+            .map(|p| normalize(&p.to_string_lossy()))
+            .collect();
+        self
     }
 
     /// The signature of `path`, from the cache when the file hasn't changed.
@@ -89,7 +102,13 @@ impl<V: SignatureVerifier> TrustEngine<V> {
                 let allow_rule = self
                     .allowlist
                     .find(&path.to_string_lossy(), &signature)
-                    .map(|r| r.name.clone());
+                    .map(|r| r.name.clone())
+                    .or_else(|| {
+                        let own = self
+                            .own_programs
+                            .contains(&normalize(&path.to_string_lossy()));
+                        (own && location.is_protected()).then(|| "PoisAV itself".into())
+                    });
                 (Some(signature), Some(location), allow_rule)
             }
             None => (None, None, None),
@@ -169,6 +188,24 @@ mod tests {
     fn touch(p: &Path) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, b"MZ").unwrap();
+    }
+
+    #[test]
+    fn poisav_may_read_decoys_only_where_it_is_installed() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = root.path().join("Program Files/PoisAV/poisav.exe");
+        let other = root.path().join("Program Files/Other/poisav.exe");
+        let writable = root.path().join("Downloads/poisav.exe");
+        for p in [&installed, &other, &writable] {
+            touch(p);
+        }
+        let e = engine(|_| SignatureStatus::Unsigned, root.path())
+            .with_own_programs(&[installed.clone(), writable.clone()]);
+        let decision = |p: &Path, a| e.evaluate(Some(9), Some(p), None, a).verdict.decision;
+        assert_eq!(decision(&installed, Access::Read), Decision::Ignore);
+        assert_eq!(decision(&installed, Access::Write), Decision::Warn);
+        assert_eq!(decision(&other, Access::Read), Decision::Kill);
+        assert_eq!(decision(&writable, Access::Read), Decision::Kill);
     }
 
     #[test]

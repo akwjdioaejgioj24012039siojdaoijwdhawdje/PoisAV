@@ -171,7 +171,8 @@ fn build_pipeline(
             Err(e) => problem(log, format!("Extra allowlist ignored: {e}")),
         }
     }
-    let trust = Arc::new(poisav_trust::system_engine(Some(allowlist)));
+    let trust =
+        Arc::new(poisav_trust::system_engine(Some(allowlist)).with_own_programs(&own_programs()));
     let quarantine: Box<dyn Quarantine + Send> = match Vault::open(
         &config.vault_dir,
         &Dpapi {
@@ -323,6 +324,11 @@ fn check_clamd(ours: std::net::SocketAddr, port: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// The service and the command-line tool next to it.
+fn own_programs() -> Vec<PathBuf> {
+    std::env::current_exe().map_or(Vec::new(), |p| vec![p.with_file_name("poisav.exe"), p])
+}
+
 /// The files of all running programs, as the sensor writes paths.
 fn running_programs() -> Vec<PathBuf> {
     let files: std::collections::BTreeSet<String> = WindowsOps
@@ -343,17 +349,12 @@ fn start_scanning(
     if !config.scan_programs {
         return None;
     }
-    let own = std::env::current_exe().ok();
     let settings = ScanSettings {
         rules_dir: config.rules_dir.clone(),
         clamd_port: config.clamd_port,
         clamd_check: Some(check_clamd),
         max_bytes: config.scan_max_mb.saturating_mul(1024 * 1024),
-        own_programs: own
-            .iter()
-            .cloned()
-            .chain(own.iter().map(|p| p.with_file_name("poisav.exe")))
-            .collect(),
+        own_programs: own_programs(),
         running: Some(running_programs),
     };
     let scanning = match Scanning::start(settings, results) {

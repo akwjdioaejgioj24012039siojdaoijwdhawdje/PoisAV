@@ -208,7 +208,12 @@ fn stamp(path: &Path) -> Option<Stamp> {
 struct Inner {
     settings: ScanSettings,
     queue: Mutex<Queue>,
+    /// Wakes the scan threads. All of them, because one that is woken may only wait
+    /// for its next file and leave a later one to nobody.
     wake: Condvar,
+    /// Wakes the rules thread to end it. It must not share `wake`, or it could take a
+    /// wake-up meant for a scan thread, and the file would wait.
+    ending: Condvar,
     scanner: RwLock<Arc<Scanner>>,
     /// Files in which nothing to act on was found. Only used when a file is opened:
     /// one that changed is always scanned, so faking its date doesn't help.
@@ -242,6 +247,7 @@ impl Scanning {
             settings,
             queue: Mutex::default(),
             wake: Condvar::new(),
+            ending: Condvar::new(),
             scanner: RwLock::new(Arc::new(scanner)),
             seen: Mutex::default(),
             status: Mutex::new(status),
@@ -266,7 +272,7 @@ impl Scanning {
     /// Queues a file. `false` if too many are waiting, so this one was skipped.
     pub fn add(&self, seen: ProgramSeen) -> bool {
         let added = lock(&self.inner.queue).add(seen.path, seen.changed, Instant::now());
-        self.inner.wake.notify_one();
+        self.inner.wake.notify_all();
         added
     }
 
@@ -303,6 +309,7 @@ impl Drop for Scanning {
     fn drop(&mut self) {
         lock(&self.inner.queue).stopping = true;
         self.inner.wake.notify_all();
+        self.inner.ending.notify_all();
     }
 }
 
@@ -404,7 +411,7 @@ impl Inner {
             Err(e) if e.kind() == ErrorKind::NotFound => return,
             Err(_) => {
                 lock(&self.queue).again(path, job.changed, job.tries + 1, Instant::now());
-                self.wake.notify_one();
+                self.wake.notify_all();
                 return;
             }
         };
@@ -453,7 +460,7 @@ impl Inner {
                     break;
                 }
                 queue = self
-                    .wake
+                    .ending
                     .wait_timeout(queue, left)
                     .unwrap_or_else(|e| e.into_inner())
                     .0;

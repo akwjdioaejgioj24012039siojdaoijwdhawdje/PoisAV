@@ -157,7 +157,7 @@ pub fn decide(f: &Facts) -> Verdict {
 
     if let Some(rule) = &f.allow_rule {
         reasons.push(format!(
-            "{} matches allowlist rule \"{rule}\" (right signer and right location)",
+            "{} matches allowlist rule \"{rule}\"",
             image.display()
         ));
         if f.access.is_destructive() {

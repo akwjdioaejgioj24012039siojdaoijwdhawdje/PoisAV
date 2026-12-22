@@ -66,7 +66,7 @@ Checked on Windows 11 (build 26300) with `Get-AuthenticodeSignature` and with th
 | `System32\notepad.exe`, `SearchIndexer.exe` and friends | Microsoft Windows | catalog |
 | `explorer.exe` | Microsoft Windows | embedded |
 | `Program Files\Windows Defender\*.exe` | Microsoft Windows | catalog |
-| `ProgramData\Microsoft\Windows Defender\Platform\*\*.exe` | Microsoft Windows Publisher | embedded |
+| `ProgramData\Microsoft\Windows Defender\Platform\*\*.exe` | Microsoft Windows Publisher or, since late 2026, Microsoft Windows | embedded |
 
 Two Microsoft signer names exist, which is why the allowlist rules for Defender list both.
 
@@ -98,6 +98,8 @@ path = '%SystemRoot%\explorer.exe'
 ```
 
 A program matches a rule only if its signature is `Signed` by one of the listed signers **and** its path matches the glob. The built-in rules (`crates/poisav-trust/default-allowlist.toml`) cover Explorer, Windows Search (`SearchIndexer`, `SearchProtocolHost`, `SearchFilterHost`) and Microsoft Defender in both its install locations.
+
+PoisAV's own `poisav.exe` and `poisav-service.exe` count as allowlisted too, because `poisav scan` reads every file in a folder. They aren't signed yet, so this only applies to the exact files next to the running service, and only if they are in a protected folder.
 
 Rules are checked when loaded. A rule is refused if:
 
@@ -192,7 +194,7 @@ Decision:  warn the user
 
 ## Tests
 
-- 24 unit tests: every row of the decision table, the masquerade case, allowlist parsing and refusals, location classes, and the cache.
+- Unit tests: every row of the decision table, the masquerade case, allowlist parsing and refusals, location classes, and the cache.
 - 5 Windows integration tests (`tests/windows_signatures.rs`) using real files: notepad is catalog-signed and protected; Explorer is allowlisted; a temp copy of notepad still verifies but is killed; a fresh Rust binary is unsigned; a copy of notepad with one byte flipped does not verify.
 
 ## Limits
