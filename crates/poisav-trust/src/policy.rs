@@ -144,6 +144,13 @@ pub fn decide(f: &Facts) -> Verdict {
             "{} matches allowlist rule \"{rule}\" (right signer and right location)",
             image.display()
         ));
+        if f.access.is_destructive() {
+            reasons.push(format!(
+                "it {} the decoy, and the allowlist only covers opening and reading: malware may be running inside this program",
+                f.access
+            ));
+            return Verdict::from_last(Decision::Warn, reasons);
+        }
         return Verdict::from_last(Decision::Ignore, reasons);
     }
 
@@ -258,13 +265,29 @@ mod tests {
     ];
 
     #[test]
-    fn allowlisted_is_ignored_for_any_access() {
-        for a in ALL {
+    fn allowlisted_reads_are_ignored() {
+        for a in [Access::Open, Access::Read] {
             let mut f = facts(signed(), protected(), a);
             f.allow_rule = Some("Windows Explorer".into());
             let v = decide(&f);
             assert_eq!(v.decision, Decision::Ignore);
             assert!(v.reasons[0].contains("Windows Explorer"));
+        }
+    }
+
+    #[test]
+    fn allowlisted_program_changing_a_decoy_is_a_warning() {
+        // The allowlist says who may look at decoys. Malware running inside an
+        // allowlisted program (injected into Explorer, say) must not get a free
+        // pass to encrypt them.
+        for a in [Access::Write, Access::Rename, Access::Delete] {
+            let mut f = facts(signed(), protected(), a);
+            f.allow_rule = Some("Windows Explorer".into());
+            let v = decide(&f);
+            assert_eq!(v.decision, Decision::Warn, "{a:?}");
+            assert!(v
+                .deciding_reason
+                .contains("only covers opening and reading"));
         }
     }
 

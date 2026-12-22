@@ -54,7 +54,7 @@ pub enum Choice {
 pub struct Handled {
     /// The incident it belongs to.
     pub incident: u64,
-    /// New, escalated or merged.
+    /// New, escalated, tried again or merged.
     pub observation: Observation,
     /// The decision the trust engine made for this access.
     pub level: Level,
@@ -120,6 +120,7 @@ where
             .evaluate(Some(event.pid), image.as_deref(), parent.as_deref(), access)
             .verdict;
         let level = Level::from(verdict.decision);
+        let watch_only = self.watch_only();
         let observation = self.incidents.observe(Sighting {
             pid: event.pid,
             started,
@@ -130,6 +131,7 @@ where
             reasons: &verdict.reasons,
             deciding_reason: &verdict.deciding_reason,
             at: unix_ms(event.timestamp),
+            watch_only,
         });
         let id = observation.id();
         let mut outcome = None;
@@ -160,7 +162,11 @@ where
                         EventId::IncidentOpened,
                         format!(
                             "Incident {id} {}: {program} (process {}) {access} a decoy. Decision: {}.{}",
-                            if escalated { "escalated" } else { "opened" },
+                            match observation {
+                                Observation::Escalate(_) => "escalated",
+                                Observation::Retry(_) => "acted on again",
+                                _ => "opened",
+                            },
                             event.pid,
                             poisav_trust::Decision::from(level),
                             match inc.deciding_reason.as_str() {
@@ -363,8 +369,19 @@ where
                     );
                 }
                 TimeoutAction::Resume => {
-                    let pid = self.incidents.get(id).expect("listed above").pid;
-                    let report = self.responder.resume_tree(pid);
+                    let inc = self.incidents.get(id).expect("listed above");
+                    let (pid, started) = (inc.pid, inc.process_created);
+                    // As in `decide`: the id may belong to another process now.
+                    if self.responder.os().creation_time(pid) != started {
+                        let inc = self.incidents.get_mut(id).expect("listed above");
+                        inc.state = State::Gone;
+                        inc.deadline_unix_ms = None;
+                        inc.notes
+                            .push("the process exited before anyone decided".into());
+                        self.save(id);
+                        continue;
+                    }
+                    let report = self.responder.release_tree(pid);
                     let inc = self.incidents.get_mut(id).expect("listed above");
                     inc.notes
                         .push("nobody answered in time; resumed, as configured".into());
@@ -419,7 +436,7 @@ where
                 self.responder
                     .respond(pid, poisav_trust::Decision::Kill, &reasons)
             }
-            Choice::Resume => self.responder.resume_tree(pid),
+            Choice::Resume => self.responder.release_tree(pid),
         };
         self.emit_report(id, Level::Kill, &report);
         let inc = self.incidents.get_mut(id).expect("checked");

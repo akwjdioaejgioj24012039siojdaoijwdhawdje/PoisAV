@@ -45,6 +45,9 @@ impl Default for SensorOptions {
 #[derive(Debug)]
 struct Tracked {
     decoy: PathBuf,
+    /// Who opened it.
+    pid: u32,
+    tid: u32,
     /// Which kinds were already reported for this open (bit set of `AccessKind`).
     reported: u8,
     /// Insertion order, used to drop the oldest entry when full.
@@ -95,7 +98,7 @@ impl Tracker {
                     self.open.remove(file_object);
                     return None;
                 };
-                self.remember(*file_object, decoy);
+                let dropped = self.remember(header, *file_object, decoy);
                 let disposition = create_options >> 24;
                 let kind = if matches!(
                     disposition,
@@ -110,6 +113,7 @@ impl Tracker {
                     None
                 };
                 kind.and_then(|k| self.report(header, *file_object, k))
+                    .or(dropped)
             }
             RawKind::Read { file_object } => self.report(header, *file_object, AccessKind::Read),
             RawKind::Write { file_object } => self.report(header, *file_object, AccessKind::Write),
@@ -137,10 +141,30 @@ impl Tracker {
         self.decoys.get(&normalized).cloned()
     }
 
-    fn remember(&mut self, file_object: u64, decoy: PathBuf) {
+    /// Remembers an open of a decoy. If the table is full the oldest open is
+    /// dropped. Later reads through it can't be seen, so if nothing was reported
+    /// for it yet it is reported now, as an open: only a program trying to blind
+    /// the sensor holds thousands of decoys open.
+    fn remember(
+        &mut self,
+        header: EventHeader,
+        file_object: u64,
+        decoy: PathBuf,
+    ) -> Option<DecoyAccess> {
+        let mut dropped = None;
         if self.open.len() >= self.options.max_tracked && !self.open.contains_key(&file_object) {
             if let Some(oldest) = self.open.iter().min_by_key(|(_, t)| t.seq).map(|(k, _)| *k) {
-                self.open.remove(&oldest);
+                dropped = self
+                    .open
+                    .remove(&oldest)
+                    .filter(|t| t.reported == 0 && !self.options.ignore_pids.contains(&t.pid))
+                    .map(|t| DecoyAccess {
+                        pid: t.pid,
+                        tid: t.tid,
+                        path: t.decoy,
+                        kind: AccessKind::Open,
+                        timestamp: header.timestamp,
+                    });
             }
         }
         self.seq += 1;
@@ -148,10 +172,13 @@ impl Tracker {
             file_object,
             Tracked {
                 decoy,
+                pid: header.pid,
+                tid: header.tid,
                 reported: 0,
                 seq: self.seq,
             },
         );
+        dropped
     }
 
     fn report(
@@ -188,7 +215,8 @@ impl Tracker {
     ) -> Option<DecoyAccess> {
         if !self.open.contains_key(&file_object) {
             let decoy = self.lookup(path)?;
-            self.remember(file_object, decoy);
+            let dropped = self.remember(header, file_object, decoy);
+            return self.report(header, file_object, kind).or(dropped);
         }
         self.report(header, file_object, kind)
     }
@@ -380,6 +408,41 @@ mod tests {
         // The newest survive.
         assert!(t.handle(&ev(1, RawKind::Read { file_object: 9 })).is_some());
         assert!(t.handle(&ev(1, RawKind::Read { file_object: 0 })).is_none());
+    }
+
+    #[test]
+    fn pushing_an_unread_open_out_of_the_table_is_reported() {
+        // Otherwise a program could open a decoy, open thousands more to push the
+        // first one out, and then read it through the forgotten handle unseen.
+        let mut t = tracker(SensorOptions {
+            max_tracked: 3,
+            ..opts()
+        });
+        for fo in 0..3 {
+            assert_eq!(
+                t.handle(&ev(66, create(fo, DEVICE_DECOY, OPEN_EXISTING))),
+                None
+            );
+        }
+        let got = t
+            .handle(&ev(77, create(3, DEVICE_DECOY, OPEN_EXISTING)))
+            .unwrap();
+        assert_eq!(got.kind, AccessKind::Open);
+        assert_eq!(got.pid, 66, "the program whose open was dropped");
+    }
+
+    #[test]
+    fn an_open_that_was_already_reported_is_dropped_quietly() {
+        let mut t = tracker(SensorOptions {
+            max_tracked: 1,
+            ..opts()
+        });
+        t.handle(&ev(66, create(1, DEVICE_DECOY, OPEN_EXISTING)));
+        t.handle(&ev(66, RawKind::Read { file_object: 1 })).unwrap();
+        assert_eq!(
+            t.handle(&ev(66, create(2, DEVICE_DECOY, OPEN_EXISTING))),
+            None
+        );
     }
 
     #[test]

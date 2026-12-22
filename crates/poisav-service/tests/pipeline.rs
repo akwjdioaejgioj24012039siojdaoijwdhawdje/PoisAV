@@ -33,6 +33,7 @@ struct Proc {
     image: PathBuf,
     suspended: i32,
     alive: bool,
+    unkillable: bool,
 }
 
 #[derive(Default)]
@@ -52,6 +53,7 @@ impl FakeOs {
                 image: PathBuf::from(image),
                 suspended: 0,
                 alive: true,
+                unkillable: false,
             },
         );
     }
@@ -100,7 +102,7 @@ impl ProcessOps for FakeOs {
         self.with(pid, |p| p.suspended -= 1)
     }
     fn terminate(&self, pid: u32) -> Result<(), OsError> {
-        self.with(pid, |p| p.alive = false)
+        self.with(pid, |p| p.alive = p.unkillable)
     }
     fn is_running(&self, pid: u32) -> bool {
         self.with(pid, |_| ()).is_ok()
@@ -582,6 +584,88 @@ fn watch_only_acts_on_nothing_and_can_be_switched_off() {
     f.os.add(2100, 1000, RANSOM, 40);
     f.pipeline.handle(&access(2100, 1, AccessKind::Write));
     assert!(!f.os.alive(2100));
+}
+
+#[test]
+fn a_program_seen_during_the_trial_is_stopped_once_protection_is_on() {
+    let mut f = fixture(true, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    f.pipeline.handle(&access(2000, 1, AccessKind::Write));
+    f.pipeline.handle(&access(2000, 2, AccessKind::Write));
+    assert!(f.os.alive(2000));
+
+    f.pipeline.set_watch_only(false);
+    let h = f.pipeline.handle(&access(2000, 3, AccessKind::Write));
+    assert_eq!(h.observation, Observation::Retry(1));
+    assert!(!f.os.alive(2000));
+    assert_eq!(f.pipeline.incident(1).unwrap().state, State::Killed);
+}
+
+#[test]
+fn a_failed_kill_is_tried_again_but_not_forever() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(2000, 1000, RANSOM, 20);
+    f.os.with(2000, |p| p.unkillable = true).unwrap();
+    let start = SystemTime::now();
+    let at = |ms: u64| DecoyAccess {
+        timestamp: start + Duration::from_millis(ms),
+        ..access(2000, 1, AccessKind::Write)
+    };
+    f.pipeline.handle(&at(0));
+    assert_eq!(f.pipeline.incident(1).unwrap().state, State::Failed);
+    // A burst straight after the failure doesn't hammer the process.
+    assert_eq!(
+        f.pipeline.handle(&at(10)).observation,
+        Observation::Merged(1)
+    );
+    // Later accesses try again, a limited number of times.
+    let retries = (1..=20)
+        .filter(|i| f.pipeline.handle(&at(i * 2000)).observation == Observation::Retry(1))
+        .count();
+    assert_eq!(retries, 5);
+
+    // And a retry that works finishes the job.
+    f.os.add(2001, 1000, RANSOM, 21);
+    f.os.with(2001, |p| p.unkillable = true).unwrap();
+    let other = |ms: u64| DecoyAccess {
+        pid: 2001,
+        ..at(ms)
+    };
+    f.pipeline.handle(&other(0));
+    f.os.with(2001, |p| p.unkillable = false).unwrap();
+    f.pipeline.handle(&other(2000));
+    assert_eq!(f.pipeline.incident(2).unwrap().state, State::Killed);
+}
+
+#[test]
+fn a_timeout_never_resumes_a_process_that_reused_the_id() {
+    let mut f = fixture(false, TimeoutAction::Resume);
+    f.os.add(3000, 500, EDITOR, 30);
+    let id = f
+        .pipeline
+        .handle(&access(3000, 1, AccessKind::Write))
+        .incident;
+    let deadline = f.pipeline.incident(id).unwrap().deadline_unix_ms.unwrap();
+    f.os.add(3000, 500, EDITOR, 99);
+    f.os.with(3000, |p| p.suspended = 1).unwrap();
+    f.pipeline.tick(deadline);
+    assert_eq!(f.os.suspended(3000), 1, "someone else suspended this one");
+    assert_eq!(f.pipeline.incident(id).unwrap().state, State::Gone);
+}
+
+#[test]
+fn a_frozen_program_can_still_be_resumed_after_switching_to_watch_only() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    f.os.add(3000, 500, EDITOR, 30);
+    let id = f
+        .pipeline
+        .handle(&access(3000, 1, AccessKind::Write))
+        .incident;
+    f.pipeline.set_watch_only(true);
+    let state = f.pipeline.decide(id, Choice::Resume).unwrap().state;
+    assert_eq!(state, State::Resumed);
+    assert_eq!(f.os.suspended(3000), 0, "really running again");
+    assert!(!f.events.codes().contains(&4000), "{:?}", f.events.codes());
 }
 
 #[test]

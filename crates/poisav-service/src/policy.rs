@@ -134,28 +134,39 @@ pub struct InstallState {
 }
 
 impl InstallState {
+    /// Stands in for an installation date that can't be read. It lies far in the
+    /// past, so the trial counts as over and protection is on.
+    pub const UNKNOWN: InstallState = InstallState {
+        installed_unix_ms: 0,
+    };
+
     /// The file's path in a data folder.
     pub fn path(data_dir: &Path) -> PathBuf {
         data_dir.join("state.json")
     }
 
     /// Reads the state, or records `now` as the installation time if there is
-    /// none (or it is unreadable).
+    /// none yet. A file that exists but can't be read is an error and is left
+    /// alone: treating it as a new installation would restart the watch-only
+    /// trial, and so switch protection off. Use [`UNKNOWN`](Self::UNKNOWN) then.
     pub fn load_or_create(data_dir: &Path, now: u64) -> std::io::Result<InstallState> {
         let path = Self::path(data_dir);
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(state) = serde_json::from_str(&text) {
-                return Ok(state);
-            }
+        match std::fs::read_to_string(&path) {
+            Ok(text) => return serde_json::from_str(&text).map_err(std::io::Error::other),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
         let state = InstallState {
             installed_unix_ms: now,
         };
         std::fs::create_dir_all(data_dir)?;
+        // Via a temporary file, so a crash never leaves half a file.
+        let tmp = path.with_extension("json.tmp");
         std::fs::write(
-            &path,
+            &tmp,
             serde_json::to_vec_pretty(&state).map_err(std::io::Error::other)?,
         )?;
+        std::fs::rename(&tmp, &path)?;
         Ok(state)
     }
 }
@@ -500,6 +511,28 @@ mod tests {
         let again = InstallState::load_or_create(dir.path(), 999).unwrap();
         assert_eq!(first.installed_unix_ms, 5);
         assert_eq!(again, first);
+    }
+
+    #[test]
+    fn a_damaged_install_state_does_not_restart_the_trial() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = InstallState::path(dir.path());
+        for damaged in ["", "{\"installed_unix"] {
+            std::fs::write(&path, damaged).unwrap();
+            assert!(InstallState::load_or_create(dir.path(), 999).is_err());
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                damaged,
+                "left as it was"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_install_date_means_the_trial_is_over() {
+        let c = Config::defaults(&base());
+        let s = watch_only_state(&c, InstallState::UNKNOWN.installed_unix_ms, INSTALLED);
+        assert!(!s.on);
     }
 
     #[cfg(windows)]

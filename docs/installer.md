@@ -22,7 +22,7 @@ If that command fails, the install fails and rolls back. Its output is in the MS
 
 Repair and upgrade stop the service first, replace the files and run the same command again, so the service is updated rather than reinstalled. The settings in `config.toml` are kept.
 
-Uninstall stops the service and runs `poisav service uninstall --purge`: it removes the service and the event source, deletes the decoys that are still unchanged (a changed decoy may hold someone's data now, so it is left), and deletes `%ProgramData%\PoisAV` except the quarantine vault. Problems are logged but never stop the uninstall. Removing the old version during an upgrade skips this.
+Uninstall stops the service and runs `poisav service uninstall --purge`: it removes the service and the event source, deletes the decoys that are still unchanged (a changed decoy may hold someone's data now, so it is left), and deletes `%ProgramData%\PoisAV` except the quarantine vault (and any folder with a vault inside it). Problems are logged but never stop the uninstall. Removing the old version during an upgrade skips this.
 
 ## Properties
 

@@ -119,7 +119,7 @@ Any program can be called `explorer.exe`. A signature alone isn't enough either:
 |---|---|---|
 | 1 | pid 0 or 4 (the kernel, "System") | **Warn**: needs more context |
 | 2 | executable unknown (process gone, or protected) | **SuspendAndAsk** |
-| 3 | matches an allowlist rule | **Ignore** |
+| 3 | matches an allowlist rule | **Ignore** if it opened or read the decoy, **Warn** if it wrote, renamed or deleted it |
 | 4 | unsigned, invalid signature, or user-writable location | **Kill** |
 | 5 | write, rename or delete | **SuspendAndAsk** |
 | 6 | parent is the genuine Explorer (open or read only) | **Warn** |
@@ -198,5 +198,5 @@ Decision:  warn the user
 - **Revocation is cache-only.** A certificate revoked recently, on a machine that hasn't refreshed its revocation lists, still passes. The verdict says when revocation couldn't be checked at all.
 - **Signer names, not certificates.** Rules match the leaf certificate's subject name. A stolen or fraudulently issued certificate with the same name would pass. Pinning certificate thumbprints or issuer chains is a possible later step.
 - **The path is the one the sensor saw.** If a process's image is replaced on disk after it started, the check reads the new file. The cache key changes, but the running code may differ from the file.
-- **Hijacked trusted programs.** A signed, protected, allowlisted program that has been injected into is still ignored. The allowlist is kept small for that reason.
+- **Hijacked trusted programs.** A signed, protected, allowlisted program that has been injected into can still read decoys unnoticed, and changing them is only a warning, because freezing Explorer when someone deletes a decoy by hand would freeze the desktop. The allowlist is kept small for that reason.
 - **Parent information** comes from the service, not the sensor: it looks up the parent's image when an event arrives, and only if the parent started before the child (see [service.md](service.md#the-pipeline)). `poisav trust check` takes it by hand with `--parent`.
