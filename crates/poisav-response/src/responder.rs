@@ -442,7 +442,18 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
     }
 
     /// Resumes `pid` and its descendants (after the user lets it continue).
+    /// In watch-only mode it only reports what it would do.
     pub fn resume_tree(&self, pid: u32) -> ResponseReport {
+        self.resume_with(pid, !self.options.watch_only)
+    }
+
+    /// Resumes a tree PoisAV froze earlier, also in watch-only mode: switching to
+    /// watch-only must not leave a program frozen for good.
+    pub fn release_tree(&self, pid: u32) -> ResponseReport {
+        self.resume_with(pid, true)
+    }
+
+    fn resume_with(&self, pid: u32, act: bool) -> ResponseReport {
         let mut r = ResponseReport {
             pid,
             decision: "Resume".into(),
@@ -475,7 +486,7 @@ impl<O: ProcessOps, A: AutostartStore, Q: Quarantine, T: ImageTrust> Responder<O
         }
         let tree = self.allowed(&descendants_from(&self.os, &snapshot, &[pid]), &mut r.log);
         for &p in tree.iter().rev() {
-            if self.options.watch_only {
+            if !act {
                 r.log.push(format!("watch-only: would resume process {p}"));
                 continue;
             }

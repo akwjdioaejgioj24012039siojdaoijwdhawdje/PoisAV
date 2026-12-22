@@ -30,6 +30,7 @@ Ransomware touching 50 decoys must produce one incident and one response, not 50
 - **Key:** process id plus process start time. Windows reuses process ids, so the start time keeps a new process that inherited an old id from joining the old incident.
 - **Window:** an access joins the newest incident with the same key if it comes within `dedup_window` (default 10 minutes) of that incident's *last* access. After a longer quiet spell it opens a new incident.
 - **Escalation:** if the trust engine now asks for a *stronger* decision, the incident escalates and the stronger response runs, still as the same incident. For example, a signed program reads a decoy (Warn) and then writes one (SuspendAndAsk). A milder decision never downgrades an incident. Nothing escalates after `Killed` or `Gone`.
+- **Trying again:** a process that touches a decoy again after a response that didn't stop it gets another one. If the first happened in watch-only mode, that is as soon as watch-only is off. If the response failed, it is tried again at most once a second and five times per incident.
 - **Late events:** after a kill, events already in flight from the dead process can't be identified any more, because there is no start time or image. They join the latest incident with that process id, and never escalate it.
 - **Counting:** each incident counts accesses and distinct decoys, and lists the first 64 decoy paths.
 - **Limit:** at most `max_incidents` (default 1000) are kept in memory. The oldest finished incident is dropped first. One waiting for a decision is dropped only if nothing else can be.
@@ -227,6 +228,7 @@ These can't run in the non-elevated test suite and haven't been run on the devel
 
 - **One lock.** The pipeline runs under one mutex, so a long kill (hashing a large file for evidence) delays API answers for that long.
 - **Incidents live in memory.** After a restart, earlier incidents are only on disk (`Evidence\`). A process left frozen by a "suspend and ask" before a restart stays frozen and isn't listed. Resume it with `poisav respond --pid <PID> --decision resume`.
+- **Watch-only and frozen programs.** Resuming a program PoisAV froze earlier works in watch-only mode too; otherwise it would stay frozen.
 - **Watch-only toggles don't persist.** `poisav watch-only` lasts until the service restarts; policy, the config file or the trial decide after that.
 - **Planting decoys as SYSTEM.** Decoys planted through the service get the folder's inherited permissions, but their owner is SYSTEM or Administrators.
 - **Squatting before start.** If a program grabs `\\.\pipe\PoisAV` before the service starts, the service refuses to share it and the API is unavailable (logged). Only SYSTEM and Administrators can then create instances of the real pipe.

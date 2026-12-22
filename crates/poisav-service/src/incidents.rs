@@ -19,6 +19,13 @@ use serde::{Deserialize, Serialize};
 /// Most decoy paths listed in one incident. The count goes on past this.
 pub const MAX_LISTED_DECOYS: usize = 64;
 
+/// How often a response that failed is tried again for one incident.
+pub const MAX_RETRIES: u32 = 5;
+
+/// Least time between those tries (ms), so a busy process doesn't cause a try
+/// per file access.
+pub const RETRY_INTERVAL_MS: u64 = 1000;
+
 /// A decision, in a form that can be written to JSON. Ordered mildest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,6 +164,12 @@ pub struct Incident {
     pub deciding_reason: String,
     /// Where it stands.
     pub state: State,
+    /// When a response last ran (time of the access that caused it, Unix ms).
+    #[serde(default)]
+    pub last_response_unix_ms: u64,
+    /// How often a failed response was tried again.
+    #[serde(default)]
+    pub retries: u32,
     /// When an unanswered "suspend and ask" times out (Unix ms).
     pub deadline_unix_ms: Option<u64>,
     /// Plain-language notes: escalations, administrator choices, timeouts.
@@ -179,6 +192,8 @@ pub enum Observation {
     New(u64),
     /// An existing incident now needs a stronger response.
     Escalate(u64),
+    /// An existing incident whose response didn't stop the process; run it again.
+    Retry(u64),
     /// Joined an existing incident; nothing more to do.
     Merged(u64),
 }
@@ -187,7 +202,10 @@ impl Observation {
     /// The incident id.
     pub fn id(self) -> u64 {
         match self {
-            Observation::New(id) | Observation::Escalate(id) | Observation::Merged(id) => id,
+            Observation::New(id)
+            | Observation::Escalate(id)
+            | Observation::Retry(id)
+            | Observation::Merged(id) => id,
         }
     }
 
@@ -218,6 +236,8 @@ pub struct Sighting<'a> {
     pub deciding_reason: &'a str,
     /// When (Unix ms).
     pub at: u64,
+    /// Whether watch-only mode is on now.
+    pub watch_only: bool,
 }
 
 /// All incidents, with the dedup rules.
@@ -279,7 +299,36 @@ impl IncidentLog {
                 inc.level = s.level;
                 inc.reasons = s.reasons.to_vec();
                 inc.deciding_reason = s.deciding_reason.to_string();
+                inc.last_response_unix_ms = s.at;
                 return Observation::Escalate(id);
+            }
+            // The process is still at it, and the last response didn't stop it.
+            if inc.level > Level::Ignore && s.started.is_some() {
+                let retry = match inc.state {
+                    State::WatchOnly if !s.watch_only => {
+                        inc.notes.push(
+                            "watch-only mode has ended and the process touched a decoy again; acting on it now".into(),
+                        );
+                        true
+                    }
+                    State::Failed
+                        if inc.retries < MAX_RETRIES
+                            && s.at.saturating_sub(inc.last_response_unix_ms)
+                                >= RETRY_INTERVAL_MS =>
+                    {
+                        inc.retries += 1;
+                        inc.notes.push(format!(
+                            "the last response failed and the process touched a decoy again; trying again ({} of {MAX_RETRIES})",
+                            inc.retries
+                        ));
+                        true
+                    }
+                    _ => false,
+                };
+                if retry {
+                    inc.last_response_unix_ms = s.at;
+                    return Observation::Retry(id);
+                }
             }
             return Observation::Merged(id);
         }
@@ -301,6 +350,8 @@ impl IncidentLog {
             reasons: s.reasons.to_vec(),
             deciding_reason: s.deciding_reason.to_string(),
             state: State::New,
+            last_response_unix_ms: s.at,
+            retries: 0,
             deadline_unix_ms: None,
             notes: Vec::new(),
             reports: Vec::new(),
@@ -395,6 +446,7 @@ mod tests {
             reasons,
             deciding_reason: reasons.last().map_or("", String::as_str),
             at,
+            watch_only: false,
         }
     }
 
