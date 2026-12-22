@@ -30,7 +30,8 @@ pub const MAGIC: &[u8; 8] = b"PoisAVq1";
 /// Extension of encrypted blobs.
 pub const BLOB_EXTENSION: &str = "pvq";
 const NONCE_LEN: usize = 12;
-const KEY_FILE: &str = "vault.key";
+/// The wrapped key file every vault folder holds.
+pub const KEY_FILE: &str = "vault.key";
 const ITEMS_DIR: &str = "items";
 
 /// Something went wrong in the vault.

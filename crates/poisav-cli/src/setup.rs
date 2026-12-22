@@ -111,6 +111,24 @@ fn same(a: &Path, b: &Path) -> bool {
     n(a) == n(b)
 }
 
+/// Whether deleting `path` would delete a quarantine vault: the configured one,
+/// or any folder with a vault key in it (the configured path is only the default
+/// if the config could not be read). Links are not followed.
+fn holds_vault(path: &Path, vault_dir: &Path) -> bool {
+    if same(path, vault_dir) || vault_dir.ancestors().skip(1).any(|a| same(a, path)) {
+        return true;
+    }
+    if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    path.join(poisav_vault::KEY_FILE).exists()
+        || std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| holds_vault(&e.path(), vault_dir))
+}
+
 /// The decoy list `uninstall --purge` may delete files from: only one inside the
 /// data folder, and only when that folder's config could be trusted (see
 /// `poisav_service::acl::config_trust_problem`). A list anywhere else could have
@@ -158,7 +176,7 @@ pub fn purge(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if same(&path, vault_dir) && !remove_vault {
+        if !remove_vault && holds_vault(&path, vault_dir) {
             report.kept.push(path);
             continue;
         }
@@ -296,6 +314,29 @@ mod tests {
             .collect();
         assert_eq!(left, ["Quarantine"]);
         assert!(data.join("Quarantine").join("item.bin").exists());
+    }
+
+    #[test]
+    fn purge_keeps_a_vault_nested_in_another_folder() {
+        let (_root, data, _docs, registry, _decoys) = setup();
+        let vault = data.join("Store").join("Quarantine");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::write(vault.join("item.bin"), "evidence").unwrap();
+        let r = purge(&data, Some(&registry), &vault, false);
+        assert!(vault.join("item.bin").exists());
+        assert!(r.kept.contains(&data.join("Store")), "{:?}", r.kept);
+    }
+
+    #[test]
+    fn purge_keeps_a_vault_it_was_not_told_about() {
+        // The config could not be read, so the caller fell back to the default
+        // vault path, but the real vault is somewhere else in the data folder.
+        let (_root, data, _docs, registry, _decoys) = setup();
+        let vault = data.join("Store").join("MyVault");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::write(vault.join("vault.key"), "key").unwrap();
+        let r = purge(&data, Some(&registry), &data.join("Quarantine"), false);
+        assert!(vault.join("vault.key").exists(), "{:?}", r.removed);
     }
 
     #[test]
