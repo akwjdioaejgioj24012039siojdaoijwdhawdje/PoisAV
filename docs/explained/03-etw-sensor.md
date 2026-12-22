@@ -58,7 +58,7 @@ There are two risks:
 The design handles both:
 
 - The sensor **only keeps stubs for decoys**. Opens of ordinary files are looked at once and forgotten. In practice the table holds a handful of entries.
-- It's still **capped** (4096 by default), dropping the oldest entry if it ever fills up. A flood of decoy opens can't exhaust memory.
+- It's still **capped** (4096 by default), dropping the oldest entry if it ever fills up. A flood of decoy opens can't exhaust memory. If the dropped entry hadn't caused an alarm yet, it causes one then, so a flood can't be used to hide either.
 - Stubs are **removed on Close**. If an address shows up in a new open for a different file, the old stub is dropped too.
 
 ## 6. Avoiding noise

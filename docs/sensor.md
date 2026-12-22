@@ -67,7 +67,7 @@ Only Create (and the two `*Path` events) name the file. Reads, writes, renames, 
 3. **DeletePath / RenamePath** use the `FileObject` if known. Otherwise they match the `FilePath` field directly, which catches files opened before the sensor started.
 4. **Close** forgets the `FileObject`. Its address can be reused for another file afterwards. A Create for a non-decoy on a remembered address also forgets it, in case a Close was missed.
 
-Memory stays small because only decoy opens are remembered, not every file. The map is also capped (4096 entries by default) and drops the oldest entry when full.
+Memory stays small because only decoy opens are remembered, not every file. The map is also capped (4096 entries by default) and drops the oldest entry when full. If nothing had been reported for that entry yet, it is reported as an open at that moment, so a program can't open a decoy, push it out of the map with thousands more opens, and then read it unseen.
 
 Each kind of access is reported **once per open**. A program that reads a decoy in a hundred chunks produces one `Read`, not a hundred. A new open of the same file is reported again.
 
