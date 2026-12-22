@@ -87,7 +87,7 @@ fn ask(pipe: &str, request: Request) -> Result<Value, String> {
         .into_result()
 }
 
-fn when(ms: u64) -> String {
+pub(crate) fn when(ms: u64) -> String {
     poisav_service::format_utc(UNIX_EPOCH + Duration::from_millis(ms))
 }
 
@@ -160,6 +160,17 @@ pub fn status(pipe: &str, json: bool) -> Result<ExitCode, String> {
             }
         }
         None => println!("  scanner        off"),
+    }
+    match &s.snapshots {
+        Some(snapshots) => println!(
+            "  snapshots      {}{}",
+            snapshots.kept,
+            match (snapshots.oldest_unix_ms, snapshots.newest_unix_ms) {
+                (Some(o), Some(n)) => format!(", from {} to {}", when(o), when(n)),
+                _ => String::new(),
+            }
+        ),
+        None => println!("  snapshots      off"),
     }
     println!("  accesses       {}", s.accesses);
     println!("  incidents      {}", s.incidents);
@@ -320,7 +331,7 @@ pub fn decoys_verify(pipe: &str) -> Result<ExitCode, String> {
     })
 }
 
-fn require_elevation() -> Result<(), String> {
+pub(crate) fn require_elevation() -> Result<(), String> {
     if poisav_sensor_etw::is_elevated() {
         Ok(())
     } else {
@@ -359,6 +370,12 @@ scan_programs = true
 scan_max_mb = 100
 # Also ask ClamAV, if its daemon runs on this computer (see docs/scanning.md).
 # clamd_port = 3310
+# Hours between snapshots of the drive, from which `poisav recover` puts damaged
+# files back (see docs/recovery.md). 0 switches them off.
+snapshot_hours = 6
+# How many are kept, besides the last one from before an attack.
+snapshots_kept = 4
+# snapshot_drives = ['C:', 'D:']
 # How long a "suspend and ask" waits for `poisav decide`, in seconds.
 ask_timeout_secs = 120
 # What happens when nobody answers: "stay_suspended" or "resume".
@@ -511,8 +528,16 @@ fn purge_data(data_dir: &Path, remove_vault: bool) {
         println!(
             "warning: not removing decoys, because the decoy list {} can't be trusted ({}). Delete them by hand.",
             config.registry.display(),
-            trust.unwrap_or_else(|| "it is outside the data folder".into())
+            trust.clone().unwrap_or_else(|| "it is outside the data folder".into())
         );
+    }
+    // Before the folder with the list of them is removed.
+    if trust.is_none() {
+        let list = data_dir.join(poisav_service::snapshots::SNAPSHOTS_FILE);
+        match poisav_recovery::keeper::delete_all(&poisav_recovery::WindowsSnapshots, &list) {
+            Ok(n) => println!("Deleted {n} snapshots."),
+            Err(e) => println!("warning: PoisAV's snapshots were not deleted: {e}"),
+        }
     }
     let r = crate::setup::purge(data_dir, registry, &config.vault_dir, remove_vault);
     println!(

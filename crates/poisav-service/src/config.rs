@@ -106,6 +106,12 @@ pub struct Config {
     pub scan_max_mb: u64,
     /// Also ask the ClamAV daemon listening on this port of this computer.
     pub clamd_port: Option<u16>,
+    /// Hours between two snapshots of a drive, for recovering files. 0 = none.
+    pub snapshot_hours: u32,
+    /// Snapshots kept per drive, besides those from before an attack.
+    pub snapshots_kept: usize,
+    /// Roots of the drives to take snapshots of, such as `C:\`.
+    pub snapshot_drives: Vec<PathBuf>,
     /// How long a "suspend and ask" waits for an answer.
     pub ask_timeout: Duration,
     /// What happens when nobody answers. Never "kill".
@@ -144,6 +150,9 @@ struct RawConfig {
     rules_dir: Option<PathBuf>,
     scan_max_mb: Option<u64>,
     clamd_port: Option<u16>,
+    snapshot_hours: Option<u32>,
+    snapshots_kept: Option<usize>,
+    snapshot_drives: Option<Vec<String>>,
     ask_timeout_secs: Option<u64>,
     on_timeout: Option<OnTimeout>,
     dedup_window_secs: Option<u64>,
@@ -216,6 +225,14 @@ impl Config {
                     "clamd_port" => self
                         .clamd_port
                         .map_or("(ClamAV not used)".to_string(), |p| p.to_string()),
+                    "snapshot_hours" => self.snapshot_hours.to_string(),
+                    "snapshots_kept" => self.snapshots_kept.to_string(),
+                    "snapshot_drives" => self
+                        .snapshot_drives
+                        .iter()
+                        .map(|p| path(p))
+                        .collect::<Vec<_>>()
+                        .join("; "),
                     "ask_timeout_secs" => self.ask_timeout.as_secs().to_string(),
                     "on_timeout" => match self.on_timeout {
                         TimeoutAction::StaySuspended => "stay_suspended".to_string(),
@@ -268,6 +285,19 @@ impl Config {
         if raw.clamd_port == Some(0) {
             return Err("clamd_port must be a port number, usually 3310".into());
         }
+        if raw.snapshots_kept.is_some_and(|n| !(1..=32).contains(&n)) {
+            return Err("snapshots_kept must be between 1 and 32".into());
+        }
+        if let Some(bad) = raw
+            .snapshot_drives
+            .iter()
+            .flatten()
+            .find(|d| drive_root(d).is_none())
+        {
+            return Err(format!(
+                "snapshot_drives: {bad:?} is not a drive such as C:"
+            ));
+        }
         Ok(Config::resolve(raw, data_dir))
     }
 
@@ -292,7 +322,7 @@ impl Config {
     }
 
     /// Every setting's name, as written in `config.toml`.
-    pub const SETTINGS: [&'static str; 25] = [
+    pub const SETTINGS: [&'static str; 28] = [
         "registry",
         "vault_dir",
         "evidence_dir",
@@ -313,6 +343,9 @@ impl Config {
         "rules_dir",
         "scan_max_mb",
         "clamd_port",
+        "snapshot_hours",
+        "snapshots_kept",
+        "snapshot_drives",
         "ask_timeout_secs",
         "on_timeout",
         "dedup_window_secs",
@@ -360,6 +393,9 @@ impl Config {
         from_file("rules_dir", raw.rules_dir.is_some());
         from_file("scan_max_mb", raw.scan_max_mb.is_some());
         from_file("clamd_port", raw.clamd_port.is_some());
+        from_file("snapshot_hours", raw.snapshot_hours.is_some());
+        from_file("snapshots_kept", raw.snapshots_kept.is_some());
+        from_file("snapshot_drives", raw.snapshot_drives.is_some());
         from_file("ask_timeout_secs", raw.ask_timeout_secs.is_some());
         from_file("on_timeout", raw.on_timeout.is_some());
         from_file("dedup_window_secs", raw.dedup_window_secs.is_some());
@@ -395,6 +431,16 @@ impl Config {
             rules_dir: path(raw.rules_dir, "Rules"),
             scan_max_mb: raw.scan_max_mb.unwrap_or(100),
             clamd_port: raw.clamd_port,
+            snapshot_hours: raw.snapshot_hours.unwrap_or(6),
+            snapshots_kept: raw.snapshots_kept.unwrap_or(4),
+            snapshot_drives: raw
+                .snapshot_drives
+                .unwrap_or_else(|| {
+                    vec![std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())]
+                })
+                .iter()
+                .filter_map(|d| drive_root(d))
+                .collect(),
             ask_timeout: Duration::from_secs(raw.ask_timeout_secs.unwrap_or(120)),
             on_timeout: match raw.on_timeout {
                 Some(OnTimeout::Resume) => TimeoutAction::Resume,
@@ -405,6 +451,17 @@ impl Config {
             pipe_name: raw.pipe_name.unwrap_or_else(|| DEFAULT_PIPE.to_string()),
             origins,
         }
+    }
+}
+
+/// `C:\` for `c:`, `C:\` or `C:/`.
+fn drive_root(text: &str) -> Option<PathBuf> {
+    let mut letters = text.trim().trim_end_matches(['\\', '/']).chars();
+    match (letters.next(), letters.next(), letters.next()) {
+        (Some(c), Some(':'), None) if c.is_ascii_alphabetic() => {
+            Some(PathBuf::from(format!(r"{}:\", c.to_ascii_uppercase())))
+        }
+        _ => None,
     }
 }
 
@@ -434,6 +491,8 @@ mod tests {
         assert!(c.scan_programs);
         assert_eq!(c.rules_dir, base().join("Rules"));
         assert_eq!((c.scan_max_mb, c.clamd_port), (100, None));
+        assert_eq!((c.snapshot_hours, c.snapshots_kept), (6, 4));
+        assert_eq!(c.snapshot_drives.len(), 1);
         assert_eq!(c.ask_timeout, Duration::from_secs(120));
         assert_eq!(c.on_timeout, TimeoutAction::StaySuspended);
         assert_eq!(c.dedup_window, Duration::from_secs(600));
@@ -458,6 +517,9 @@ scan_programs = false
 rules_dir = 'D:\rules'
 scan_max_mb = 5
 clamd_port = 3310
+snapshot_hours = 2
+snapshots_kept = 8
+snapshot_drives = ['c:', 'D:\']
 ask_timeout_secs = 30
 on_timeout = "resume"
 dedup_window_secs = 5
@@ -485,6 +547,11 @@ pipe_name = '\\.\pipe\PoisAV-test'
         assert!(!c.scan_programs);
         assert_eq!(c.rules_dir, PathBuf::from(r"D:\rules"));
         assert_eq!((c.scan_max_mb, c.clamd_port), (5, Some(3310)));
+        assert_eq!((c.snapshot_hours, c.snapshots_kept), (2, 8));
+        assert_eq!(
+            c.snapshot_drives,
+            [PathBuf::from(r"C:\"), PathBuf::from(r"D:\")]
+        );
         assert_eq!(c.ask_timeout, Duration::from_secs(30));
         assert_eq!(c.on_timeout, TimeoutAction::Resume);
         assert_eq!(c.dedup_window, Duration::from_secs(5));
@@ -506,6 +573,8 @@ pipe_name = '\\.\pipe\PoisAV-test'
         assert!(Config::parse("max_incidents = 0", &base()).is_err());
         assert!(Config::parse("scan_max_mb = 0", &base()).is_err());
         assert!(Config::parse("clamd_port = 0", &base()).is_err());
+        assert!(Config::parse("snapshots_kept = 0", &base()).is_err());
+        assert!(Config::parse("snapshot_drives = ['C:\\Users']", &base()).is_err());
     }
 
     #[test]

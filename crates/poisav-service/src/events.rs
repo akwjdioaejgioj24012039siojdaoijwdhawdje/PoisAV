@@ -65,6 +65,8 @@ pub enum EventId {
     MalwareFound,
     /// 2201: a file looks like something malware does. Nothing was done.
     SuspiciousFile,
+    /// 2300: snapshots PoisAV keeps for recovery were deleted by something else.
+    SnapshotsDeleted,
     /// 3000: ETW dropped events; some decoy accesses may have been missed.
     EtwEventsLost,
     /// 3001: the sensor could not start or stopped unexpectedly.
@@ -77,7 +79,7 @@ pub enum EventId {
 
 impl EventId {
     /// Every id, in order.
-    pub const ALL: [EventId; 21] = [
+    pub const ALL: [EventId; 22] = [
         EventId::ServiceStarted,
         EventId::ServiceStopped,
         EventId::WatchOnlyEnded,
@@ -95,6 +97,7 @@ impl EventId {
         EventId::DecisionTimedOut,
         EventId::MalwareFound,
         EventId::SuspiciousFile,
+        EventId::SnapshotsDeleted,
         EventId::EtwEventsLost,
         EventId::SensorError,
         EventId::ServiceProblem,
@@ -121,6 +124,7 @@ impl EventId {
             EventId::DecisionTimedOut => 2107,
             EventId::MalwareFound => 2200,
             EventId::SuspiciousFile => 2201,
+            EventId::SnapshotsDeleted => 2300,
             EventId::EtwEventsLost => 3000,
             EventId::SensorError => 3001,
             EventId::ServiceProblem => 3002,
@@ -146,6 +150,7 @@ impl EventId {
             | EventId::NeedsDecision
             | EventId::DecisionTimedOut
             | EventId::SuspiciousFile
+            | EventId::SnapshotsDeleted
             | EventId::EtwEventsLost
             | EventId::WouldHaveActed => Severity::Warning,
             EventId::ProcessKilled
@@ -486,6 +491,7 @@ mod tests {
             (EventId::DocumentsDamaged, 2001),
             (EventId::MalwareFound, 2200),
             (EventId::SuspiciousFile, 2201),
+            (EventId::SnapshotsDeleted, 2300),
             (EventId::IncidentOpened, 2100),
             (EventId::ProcessSuspended, 2101),
             (EventId::NeedsDecision, 2102),

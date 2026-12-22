@@ -65,6 +65,7 @@ Every incident event (2000–2107, 4000) has `incident`, `pid` and `image`. A 21
 | 2107 | Warning | `decision_timed_out` | Nobody answered a 2102 in time. | `action` (`stay_suspended` or `resume`) |
 | 2200 | Error | `malware_found` | A file is known malware (see [scanning.md](scanning.md)). Logged once per file; what was done follows as 2100 to 2105. | `file`, `sha256`, `engine`, `name`, `signature` |
 | 2201 | Warning | `suspicious_file` | A file looks like something malware does. Nothing was done. | `file`, `sha256`, `engine`, `name`, `signature` |
+| 2300 | Warning | `snapshots_deleted` | Snapshots PoisAV keeps for [recovery](recovery.md) were deleted by something else. | `drive`, `count` |
 | 3000 | Warning | `etw_events_lost` | The kernel dropped file events (at most once a minute while it keeps happening). | `lost_events`, `lost_buffers` |
 | 3001 | Error | `sensor_error` | The file sensor failed to start or stopped. PoisAV is blind until it recovers (retried every 30 s). | |
 | 3002 | Error | `service_problem` | Anything else that went wrong: config, vault, allowlist, pipe, folder permissions. | |
@@ -101,6 +102,7 @@ The file being written to is never deleted, and files in the folder with other n
 | 2103 | Ransomware-like behaviour was stopped. Investigate the machine: where the program came from, what else ran. |
 | 2102 | A process is frozen waiting for a person. Someone should answer within `ask_timeout_secs`. |
 | 2200 | Known malware reached the machine. Check how. |
+| 2300 | Ransomware may be preparing. Look for other events at that time, and check that you have a backup. |
 | 2105 with `ok: false` | The program's file is still on disk. |
 | 4000 | During a trial: check each one. A known-good program here needs an allowlist rule before the trial ends. |
 | 1101 | Decoys changed while PoisAV wasn't watching (service stopped, sensor down). |

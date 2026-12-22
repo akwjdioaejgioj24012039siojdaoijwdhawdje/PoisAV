@@ -13,40 +13,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
+use poisav_core::documents::document_of;
+
 use crate::event::{EventHeader, RawFileEvent, RawKind};
 use crate::paths::VolumeMap;
-
-/// File types worth attacking whose contents can be told from scrambled data.
-const DOCUMENT_EXTENSIONS: &[&str] = &[
-    "7z", "accdb", "avi", "bmp", "cr2", "csv", "doc", "docm", "docx", "dwg", "epub", "flac", "gif",
-    "gz", "heic", "jpeg", "jpg", "kdbx", "md", "mdb", "mkv", "mov", "mp3", "mp4", "nef", "odp",
-    "ods", "odt", "ogg", "pdf", "png", "pptm", "pptx", "ppt", "psd", "pst", "rar", "rtf", "sqlite",
-    "tif", "tiff", "txt", "wav", "webp", "xls", "xlsm", "xlsx", "zip",
-];
-
-/// Suffixes looked past to find the document type, as in
-/// `report.docx.id-1A2B.[mail@example.com].locked`.
-const MAX_SUFFIXES: usize = 6;
-
-/// The document a (lower-case) path is about: the path itself if it has a document
-/// extension, or the path without the suffixes added after one, so
-/// `c:\a\report.docx.locked` is about `c:\a\report.docx`. `None` for other files.
-pub fn document_of(path: &str) -> Option<&str> {
-    let name_start = path.rfind(['\\', '/']).map_or(0, |i| i + 1);
-    // Office's hidden owner files (`~$report.docx`) are not documents.
-    if path[name_start..].starts_with("~$") {
-        return None;
-    }
-    let mut rest = path;
-    for _ in 0..=MAX_SUFFIXES {
-        let dot = rest.rfind('.').filter(|&d| d > name_start)?;
-        if DOCUMENT_EXTENSIONS.contains(&&rest[dot + 1..]) {
-            return Some(rest);
-        }
-        rest = &rest[..dot];
-    }
-    None
-}
 
 /// Knobs for [`ChangeTracker`].
 #[derive(Debug, Clone)]

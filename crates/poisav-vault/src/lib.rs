@@ -22,6 +22,7 @@ pub mod key;
 #[cfg(windows)]
 mod win;
 
+pub use file::put_back;
 pub use key::{Dpapi, KeyProtector, Scope};
 
 /// Every blob starts with this, so it is recognisably not an executable (which

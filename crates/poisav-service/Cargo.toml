@@ -14,7 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 ctrlc = "3"
+poisav-core = { path = "../poisav-core" }
 poisav-decoys = { path = "../poisav-decoys" }
+poisav-recovery = { path = "../poisav-recovery" }
 poisav-response = { path = "../poisav-response" }
 poisav-scan = { path = "../poisav-scan" }
 poisav-sensor-etw = { path = "../poisav-sensor-etw" }

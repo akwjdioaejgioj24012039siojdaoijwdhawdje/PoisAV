@@ -53,6 +53,11 @@ Disabled: they are not. Decoys and damaged-document detection still work.</strin
       <string id="ClamdPort_Help">The port on which the ClamAV daemon (clamd) listens on this computer, usually 3310. PoisAV then also asks ClamAV about each program. ClamAV has to be installed separately, in Program Files, and needs its own updates (freshclam).
 
 0 or not configured: ClamAV is not used.</string>
+
+      <string id="SnapshotHours">Time between snapshots</string>
+      <string id="SnapshotHours_Help">PoisAV regularly takes a Windows snapshot (shadow copy) of the system drive, so that documents damaged by ransomware can be put back with "poisav recover". This is the number of hours between two snapshots. The default is 6 hours.
+
+0: no snapshots are taken.</string>
     </stringTable>
     <presentationTable>
       <presentation id="WatchOnlyDays">
@@ -71,6 +76,9 @@ Disabled: they are not. Decoys and damaged-document detection still work.</strin
       </presentation>
       <presentation id="ClamdPort">
         <decimalTextBox refId="ClamdPort_Value" defaultValue="3310">Port:</decimalTextBox>
+      </presentation>
+      <presentation id="SnapshotHours">
+        <decimalTextBox refId="SnapshotHours_Value" defaultValue="6">Hours:</decimalTextBox>
       </presentation>
     </presentationTable>
   </resources>

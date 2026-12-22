@@ -30,7 +30,7 @@ mod etw;
 #[cfg(windows)]
 mod win;
 
-pub use changes::{document_of, ChangeOptions, ChangeTracker, MassChange};
+pub use changes::{ChangeOptions, ChangeTracker, MassChange};
 pub use decoy_set::DecoySet;
 pub use error::{Result, SensorError};
 pub use event::{AccessKind, DecoyAccess, EventHeader, RawFileEvent, RawKind};

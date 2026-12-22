@@ -94,5 +94,14 @@
         <decimal id="ClamdPort_Value" valueName="ClamdPort" minValue="0" maxValue="65535" required="true" />
       </elements>
     </policy>
+    <policy name="SnapshotHours" class="Machine" displayName="$(string.SnapshotHours)"
+            explainText="$(string.SnapshotHours_Help)" key="SOFTWARE\Policies\PoisAV"
+            presentation="$(presentation.SnapshotHours)">
+      <parentCategory ref="PoisAV" />
+      <supportedOn ref="SUPPORTED_PoisAV_0_1" />
+      <elements>
+        <decimal id="SnapshotHours_Value" valueName="SnapshotHours" minValue="0" maxValue="168" required="true" />
+      </elements>
+    </policy>
   </policies>
 </policyDefinitions>

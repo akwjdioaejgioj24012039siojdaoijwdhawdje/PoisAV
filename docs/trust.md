@@ -66,7 +66,7 @@ Checked on Windows 11 (build 26300) with `Get-AuthenticodeSignature` and with th
 | `System32\notepad.exe`, `SearchIndexer.exe` and friends | Microsoft Windows | catalog |
 | `explorer.exe` | Microsoft Windows | embedded |
 | `Program Files\Windows Defender\*.exe` | Microsoft Windows | catalog |
-| `ProgramData\Microsoft\Windows Defender\Platform\*\*.exe` | Microsoft Windows Publisher or, since late 2026, Microsoft Windows | embedded |
+| `ProgramData\Microsoft\Windows Defender\Platform\*\*.exe` | Microsoft Windows Publisher; Microsoft Windows from 4.18.26110 on | embedded |
 
 Two Microsoft signer names exist, which is why the allowlist rules for Defender list both.
 

@@ -13,6 +13,7 @@ use poisav_decoys::{DecoyManager, DecoyStatus, PlantOutcome};
 
 mod admin;
 mod quarantine;
+mod recover;
 mod respond;
 mod scan;
 mod setup;
@@ -106,6 +107,10 @@ enum Command {
     /// Check files and folders against known malware. Only reports; nothing is
     /// changed and nothing leaves this computer. Exits with 1 if something is found.
     Scan(scan::ScanArgs),
+    /// Find damaged documents and put good versions back from Windows' snapshots.
+    /// Works without the service. Needs elevation.
+    #[command(after_help = recover::AFTER_HELP)]
+    Recover(recover::RecoverArgs),
     /// List, restore or delete quarantined files.
     Quarantine {
         #[command(flatten)]
@@ -165,6 +170,7 @@ fn main() -> ExitCode {
         Command::Trust { command } => trust::run(command),
         Command::Respond(args) => respond::run(args),
         Command::Scan(args) => scan::run(args),
+        Command::Recover(args) => recover::run(args),
         Command::Watch { registry, opens } => {
             watch::run(&registry, opens).map_err(|e| e.to_string())
         }

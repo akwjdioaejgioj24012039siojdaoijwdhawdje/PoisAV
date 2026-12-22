@@ -72,6 +72,9 @@ An incident's state is one of:
 | `rules_dir` | `Rules` | hash lists and YARA rules for that |
 | `scan_max_mb` | `100` | how much of a large file is searched; the rest is only hashed |
 | `clamd_port` | not set | also ask the ClamAV daemon on this port of this PC |
+| `snapshot_hours` | `6` | hours between snapshots for recovering files; 0 switches them off ([recovery.md](recovery.md)) |
+| `snapshots_kept` | `4` | snapshots kept per drive |
+| `snapshot_drives` | the system drive | drives to take snapshots of |
 | `ask_timeout_secs` | `120` | how long a "suspend and ask" waits |
 | `on_timeout` | `"stay_suspended"` | or `"resume"` |
 | `dedup_window_secs` | `600` | see above |

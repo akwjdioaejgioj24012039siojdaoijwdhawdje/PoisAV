@@ -18,6 +18,7 @@ Key: `HKLM\SOFTWARE\Policies\PoisAV` (always the 64-bit view).
 | `LogRetentionDays` | `REG_DWORD` | `log_retention_days` | Delete JSON logs older than this. |
 | `ScanPrograms` | `REG_DWORD` | `scan_programs` | 1: check programs against known malware. 0: don't. |
 | `ClamdPort` | `REG_DWORD` | `clamd_port` | Port of the ClamAV daemon on this PC; 0 means ClamAV is not used. |
+| `SnapshotHours` | `REG_DWORD` | `snapshot_hours` | Hours between snapshots for [recovery](recovery.md); 0 means none are taken. |
 
 A value of the wrong type is ignored, with a warning in event 3002 and in `poisav status`; the config file or default then applies. An empty `ExtraAllowlist` counts as not set. Removing a value hands that setting back to the config file.
 
