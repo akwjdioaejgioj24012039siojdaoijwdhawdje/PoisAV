@@ -10,107 +10,16 @@
 //! believable one, gets past this check; the decoys are there for that case too.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
-use poisav_sensor_etw::{document_of, MassChange};
+use poisav_core::documents::{looks_ordinary, may_be_unfinished, read_head, renamed_copies};
+use poisav_sensor_etw::MassChange;
 
-/// Bytes read from the start of each file.
-const HEAD: usize = 4096;
-/// Files shorter than this say too little to judge.
-const MIN_HEAD: usize = 32;
 /// Damaged documents, out of those looked at, that make it an attack.
 pub const MIN_DAMAGED: usize = 5;
-/// Most entries of one folder looked at for renamed copies.
-const MAX_FOLDER_ENTRIES: usize = 50_000;
-
-/// Known beginnings: offset and bytes.
-const SIGNATURES: &[(usize, &[u8])] = &[
-    (0, b"PK\x03\x04"),
-    (0, b"PK\x05\x06"),
-    (0, b"PK\x07\x08"),
-    (0, b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"), // old Office, password-protected new Office
-    (0, b"\x89PNG"),
-    (0, b"\xFF\xD8\xFF"),
-    (0, b"GIF8"),
-    (0, b"BM"),
-    (0, b"II*\0"),
-    (0, b"MM\0*"),
-    (0, b"RIFF"),
-    (0, b"8BPS"),
-    (0, b"ID3"),
-    (0, b"fLaC"),
-    (0, b"OggS"),
-    (0, b"\x1A\x45\xDF\xA3"),
-    (4, b"ftyp"),
-    (4, b"moov"),
-    (4, b"mdat"),
-    (4, b"free"),
-    (4, b"wide"),
-    (4, b"skip"),
-    (0, b"7z\xBC\xAF\x27\x1C"),
-    (0, b"Rar!"),
-    (0, b"\x1F\x8B"),
-    (0, b"BZh"),
-    (0, b"\xFD7zXZ"),
-    (0, b"\x28\xB5\x2F\xFD"),
-    (0, b"SQLite format 3\0"),
-    (4, b"Standard Jet DB"),
-    (4, b"Standard ACE DB"),
-    (0, b"!BDN"),
-    (0, b"AC10"),
-    (0, b"\x03\xD9\xA2\x9A"),
-    (0, b"MZ"),
-];
-
-/// Whether the start of a file looks like a known file type or readable text.
-/// `None` if there is too little of it to say.
-pub fn looks_ordinary(head: &[u8]) -> Option<bool> {
-    if head.len() < MIN_HEAD {
-        return None;
-    }
-    let known = SIGNATURES
-        .iter()
-        .any(|(at, sig)| head.get(*at..).is_some_and(|h| h.starts_with(sig)))
-        // PDF readers accept some junk before the header.
-        || head
-            .get(..1024.min(head.len()))
-            .is_some_and(|h| h.windows(5).any(|w| w == b"%PDF-"))
-        // MP3 without a tag: an MPEG audio layer III frame.
-        || (head[0] == 0xFF && head[1] & 0xE6 == 0xE2 && head[2] >> 4 != 0xF);
-    Some(known || is_text(head))
-}
-
-/// Readable text has almost no control characters; about one byte in nine of
-/// encrypted data is one.
-fn is_text(head: &[u8]) -> bool {
-    if head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF") {
-        return true;
-    }
-    let mut control = 0;
-    let mut nul = [0usize; 2];
-    for (i, &b) in head.iter().enumerate() {
-        match b {
-            0 => nul[i % 2] += 1,
-            b'\t' | b'\n' | b'\r' | 0x0C | 0x1A | 0x1B => {}
-            0x01..=0x1F | 0x7F => control += 1,
-            _ => {}
-        }
-    }
-    // UTF-16 without a mark at the start: most of every other byte is zero.
-    let half = head.len() / 2;
-    let (fewer, more) = (nul[0].min(nul[1]), nul[0].max(nul[1]));
-    let nuls = if more * 10 >= half * 6 && fewer * 50 <= half {
-        0
-    } else {
-        nul[0] + nul[1]
-    };
-    (control + nuls) * 50 <= head.len()
-}
 
 /// What a look at the changed documents found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -128,32 +37,35 @@ impl Damage {
     }
 }
 
-/// Looks at the documents of a [`MassChange`], including copies with a suffix
-/// added to the name (`report.docx.locked`).
+/// Whether a file looks like a document. `None` if that can't be told.
+fn ordinary(path: &Path) -> Option<bool> {
+    let head = read_head(path)?;
+    if may_be_unfinished(path, &head) {
+        return None;
+    }
+    looks_ordinary(&head)
+}
+
+/// Looks at the documents of a [`MassChange`]. For one that is gone or emptied, that
+/// means copies with a suffix added to the name (`report.docx.locked`). As long as the
+/// document itself is fine, such a copy may be there for a good reason, such as a
+/// program that keeps encrypted backups.
 pub fn inspect(documents: &[PathBuf]) -> Damage {
     let mut folders: HashMap<PathBuf, BTreeMap<String, Vec<PathBuf>>> = HashMap::new();
     let mut result = Damage::default();
     for document in documents {
-        let mut candidates = vec![document.clone()];
-        if let Some(folder) = document.parent() {
-            let copies = folders
+        let verdicts: Vec<(PathBuf, bool)> = match (ordinary(document), document.parent()) {
+            (Some(ordinary), _) => vec![(document.clone(), ordinary)],
+            (None, Some(folder)) => folders
                 .entry(folder.to_path_buf())
-                .or_insert_with(|| renamed_copies(folder));
-            candidates.extend(
-                copies
-                    .get(&document.to_string_lossy().to_lowercase())
-                    .into_iter()
-                    .flatten()
-                    .cloned(),
-            );
-        }
-        let verdicts: Vec<(PathBuf, bool)> = candidates
-            .into_iter()
-            .filter_map(|p| {
-                let ordinary = looks_ordinary(&read_head(&p)?)?;
-                Some((p, ordinary))
-            })
-            .collect();
+                .or_insert_with(|| renamed_copies(folder))
+                .get(&document.to_string_lossy().to_lowercase())
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some((p.clone(), ordinary(p)?)))
+                .collect(),
+            (None, None) => Vec::new(),
+        };
         if verdicts.is_empty() {
             continue;
         }
@@ -163,48 +75,6 @@ pub fn inspect(documents: &[PathBuf]) -> Damage {
         }
     }
     result
-}
-
-/// Files in `folder` whose name is a document's name plus something, by that
-/// document's path.
-fn renamed_copies(folder: &Path) -> BTreeMap<String, Vec<PathBuf>> {
-    let mut found: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for entry in std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .take(MAX_FOLDER_ENTRIES)
-    {
-        let path = entry.path();
-        let lower = path.to_string_lossy().to_lowercase();
-        if let Some(document) = document_of(&lower).filter(|d| *d != lower) {
-            found.entry(document.to_string()).or_default().push(path);
-        }
-    }
-    found
-}
-
-fn read_head(path: &Path) -> Option<Vec<u8>> {
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Don't download files that only exist in the cloud (OneDrive).
-        const FILE_FLAG_OPEN_NO_RECALL: u32 = 0x0010_0000;
-        options.custom_flags(FILE_FLAG_OPEN_NO_RECALL);
-    }
-    if !path.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut head = Vec::with_capacity(HEAD);
-    options
-        .open(path)
-        .ok()?
-        .take(HEAD as u64)
-        .read_to_end(&mut head)
-        .ok()?;
-    Some(head)
 }
 
 /// A finished check.
@@ -381,6 +251,38 @@ mod tests {
     }
 
     #[test]
+    fn scrambled_copies_of_intact_documents_are_not_an_attack() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = documents(dir.path(), 10);
+        for (i, d) in docs.iter().enumerate() {
+            std::fs::write(d, with_start(b"PK\x03\x04")).unwrap();
+            let backup = format!("{}.enc", d.display());
+            std::fs::write(backup, noise(i as u64 + 1, 5000)).unwrap();
+        }
+        assert_eq!(inspect(&docs).damaged, Vec::<PathBuf>::new());
+        // Once the documents are emptied it is.
+        docs.iter().for_each(|d| std::fs::write(d, b"").unwrap());
+        assert!(inspect(&docs).is_attack());
+    }
+
+    #[test]
+    fn a_download_that_has_not_started_is_not_judged_but_a_wiped_document_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let zeros = |ending: &str| -> Damage {
+            let files: Vec<PathBuf> = (0..10)
+                .map(|i| dir.path().join(format!("{i}.{ending}")))
+                .collect();
+            for f in &files {
+                std::fs::write(f, [0; 5000]).unwrap();
+            }
+            inspect(&files)
+        };
+        assert_eq!(zeros("mkv"), Damage::default());
+        assert_eq!(zeros("zip.part"), Damage::default());
+        assert!(zeros("docx").is_attack());
+    }
+
+    #[test]
     fn deleted_files_and_a_few_odd_ones_are_not_an_attack() {
         let dir = tempfile::tempdir().unwrap();
         let docs = documents(dir.path(), 16);
@@ -400,6 +302,7 @@ mod tests {
             tid: 6,
             changed: 10,
             documents: vec![],
+            since: std::time::SystemTime::now(),
             timestamp: std::time::SystemTime::now(),
         };
         assert!(inspector.check(change.clone(), Some(77)));

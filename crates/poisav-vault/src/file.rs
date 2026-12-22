@@ -172,6 +172,80 @@ pub(crate) fn stage_restore(target: &Path, force: bool) -> Result<Staged, VaultE
     })
 }
 
+/// Writes a copy of `source` to `target`, with the same protection against
+/// redirected folders as a restore from the vault. A file that is already there is
+/// not overwritten: it is renamed by adding `aside` to its name (and a number, if
+/// that name is taken), and its new path is returned.
+///
+/// The copy appears under its real name only when it is complete. If that fails, the
+/// old file gets its name back.
+pub fn put_back(
+    source: &mut impl Read,
+    modified: Option<std::time::SystemTime>,
+    target: &Path,
+    aside: &str,
+) -> Result<Option<PathBuf>, VaultError> {
+    let target = std::path::absolute(target).map_err(io(target))?;
+    let mut staged = stage_restore(&target, true)?;
+    let written = std::io::copy(source, &mut staged.file)
+        .and_then(|_| modified.map_or(Ok(()), |m| staged.file.set_modified(m)))
+        .and_then(|()| staged.file.sync_all());
+    if let Err(e) = written {
+        let error = io(&staged.temp)(e);
+        staged.discard();
+        return Err(error);
+    }
+    let moved = match move_aside(&target, &staged, aside) {
+        Ok(m) => m,
+        Err(e) => {
+            staged.discard();
+            return Err(e);
+        }
+    };
+    let Some((old, new_name)) = moved else {
+        staged.commit(&target, false)?;
+        return Ok(None);
+    };
+    let dir = sys::Dir::open(restore_parent(&target)?, true).map_err(io(&target))?;
+    let name = staged.name.clone();
+    if let Err(e) = staged.commit(&target, false) {
+        let _ = sys::rename_into(&old.file, &dir, &name, false);
+        return Err(e);
+    }
+    Ok(Some(target.with_file_name(new_name)))
+}
+
+/// Renames the file at `target`, if there is one, inside the checked folder.
+fn move_aside(
+    target: &Path,
+    staged: &Staged,
+    aside: &str,
+) -> Result<Option<(Original, std::ffi::OsString)>, VaultError> {
+    if std::fs::symlink_metadata(target).is_err() {
+        return Ok(None);
+    }
+    let old = open_original(target)?;
+    if let Some(why) = &old.no_delete {
+        return Err(refused(
+            target,
+            format!("the damaged file is in use: {why}"),
+        ));
+    }
+    for n in 1..100 {
+        let mut name = staged.name.clone();
+        name.push(aside);
+        if n > 1 {
+            name.push(format!("-{n}"));
+        }
+        match sys::rename_into(&old.file, &staged.dir, &name, false) {
+            Ok(()) => return Ok(Some((old, name))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(target)(e)),
+        }
+    }
+    Err(VaultError::Exists(target.to_path_buf()))
+}
+
 /// Every existing folder from the root down to `dir` must be a plain folder.
 /// Missing ones are created, one level at a time, and checked once made.
 fn ensure_folders(dir: &Path) -> Result<(), VaultError> {

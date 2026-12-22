@@ -14,6 +14,7 @@ clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
 poisav-decoys = { path = "../poisav-decoys" }
 poisav-trust = { path = "../poisav-trust" }
+poisav-recovery = { path = "../poisav-recovery" }
 poisav-response = { path = "../poisav-response" }
 poisav-scan = { path = "../poisav-scan" }
 poisav-sensor-etw = { path = "../poisav-sensor-etw" }

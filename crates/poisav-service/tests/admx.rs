@@ -107,6 +107,7 @@ fn admx_writes_exactly_the_values_the_service_reads() {
         "LogRetentionDays",
         "ScanPrograms",
         "ClamdPort",
+        "SnapshotHours",
     ]
     .into_iter()
     .map(str::to_string)

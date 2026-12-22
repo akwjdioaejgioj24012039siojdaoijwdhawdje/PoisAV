@@ -39,6 +39,7 @@ pub mod policy;
 pub mod scanning;
 #[cfg(windows)]
 pub mod scm;
+pub mod snapshots;
 
 /// The service's name in the Service Control Manager.
 pub const SERVICE_NAME: &str = "PoisAV";

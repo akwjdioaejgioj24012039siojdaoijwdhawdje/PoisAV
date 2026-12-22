@@ -14,6 +14,7 @@
 //! | `LogRetentionDays` | DWORD | `log_retention_days` |
 //! | `ScanPrograms` | DWORD 0/1 | `scan_programs` |
 //! | `ClamdPort` | DWORD (0: ClamAV not used) | `clamd_port` |
+//! | `SnapshotHours` | DWORD (0: no snapshots) | `snapshot_hours` |
 //!
 //! Reading the policy is done through [`PolicySource`], so precedence is
 //! tested with [`MapPolicy`] instead of the real registry.
@@ -85,6 +86,7 @@ pub fn apply(config: &mut Config, policy: &dyn PolicySource) -> Vec<String> {
     let retention = dword("LogRetentionDays");
     let scan_programs = dword("ScanPrograms");
     let clamd_port = dword("ClamdPort");
+    let snapshot_hours = dword("SnapshotHours");
     if let Some(v) = watch_only {
         config.watch_only = Some(v != 0);
         config.set_origin("watch_only", Origin::Policy);
@@ -104,6 +106,10 @@ pub fn apply(config: &mut Config, policy: &dyn PolicySource) -> Vec<String> {
     if let Some(v) = scan_programs {
         config.scan_programs = v != 0;
         config.set_origin("scan_programs", Origin::Policy);
+    }
+    if let Some(v) = snapshot_hours {
+        config.snapshot_hours = v;
+        config.set_origin("snapshot_hours", Origin::Policy);
     }
     match clamd_port.map(u16::try_from) {
         Some(Ok(port)) => {

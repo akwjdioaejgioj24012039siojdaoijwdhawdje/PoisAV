@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+poisav-core = { path = "../poisav-core" }
 poisav-decoys = { path = "../poisav-decoys" }
 thiserror = "2"
 

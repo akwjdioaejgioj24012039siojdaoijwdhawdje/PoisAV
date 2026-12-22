@@ -34,6 +34,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          cargo test --release -p poisav-recovery --test find -- --ignored --nocapture
           cargo test --release -p poisav-service --test e2e -- --ignored --nocapture --test-threads=1 2>&1 | tee e2e.log
       - name: Metrics
         if: always()

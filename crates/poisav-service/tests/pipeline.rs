@@ -349,6 +349,7 @@ fn damage(pid: u32, started: u64, n: usize) -> Inspection {
             tid: pid + 1,
             changed: 10,
             documents: documents.clone(),
+            since: SystemTime::now(),
             timestamp: SystemTime::now(),
         },
         started: Some(started),
@@ -756,6 +757,27 @@ fn a_frozen_program_can_still_be_resumed_after_switching_to_watch_only() {
     assert_eq!(state, State::Resumed);
     assert_eq!(f.os.suspended(3000), 0, "really running again");
     assert!(!f.events.codes().contains(&4000), "{:?}", f.events.codes());
+}
+
+#[test]
+fn a_process_that_started_after_the_damage_is_not_blamed_for_it() {
+    let mut f = fixture(false, TimeoutAction::StaySuspended);
+    let filetime = |t: SystemTime| {
+        let since_1970 = t.duration_since(std::time::UNIX_EPOCH).unwrap();
+        11_644_473_600 * 10_000_000 + since_1970.as_nanos() as u64 / 100
+    };
+    let now = SystemTime::now();
+    // It got the id of the program that changed the first documents.
+    f.os.add(2000, 1000, RANSOM, filetime(now));
+    let mut found = damage(2000, filetime(now), 6);
+    found.change.since = now - Duration::from_secs(5);
+    assert_eq!(f.pipeline.handle_damage(&found), None);
+    assert_eq!(f.os.suspended(2000), 0);
+    assert_eq!(f.events.codes(), vec![2001]);
+    // Within what the clocks can differ, it is the same process.
+    found.change.since = now - Duration::from_secs(1);
+    assert!(f.pipeline.handle_damage(&found).is_some());
+    assert_eq!(f.os.suspended(2000), 1);
 }
 
 #[test]

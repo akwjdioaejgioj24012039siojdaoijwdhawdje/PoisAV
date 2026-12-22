@@ -18,7 +18,7 @@ A free, open-source security layer for Windows that runs alongside Microsoft Def
 - [x] Installer: an MSI that sets up the service, locks down its data folder and takes the watch-only trial length and decoy folders as properties (see [docs/installer.md](docs/installer.md))
 - [x] Damaged-document detection: freezes a program that scrambles many ordinary files, even if it never touches a decoy (see [docs/document-damage.md](docs/document-damage.md))
 - [x] Known-malware scanning: hash lists, YARA rules and optionally ClamAV, all on the PC itself (`poisav scan`, see [docs/scanning.md](docs/scanning.md))
-- [ ] File recovery
+- [x] File recovery: regular Windows snapshots, and `poisav recover` puts damaged documents back from them (see [docs/recovery.md](docs/recovery.md))
 - [ ] Reports, notifications
 
 ## What it will do
@@ -52,13 +52,14 @@ cargo run -p poisav-cli -- decoys remove
 
 ## Repository layout
 
-- `crates/poisav-core`: placeholder for shared types; nothing uses it yet
+- `crates/poisav-core`: what documents look like, shared by the detectors and recovery
 - `crates/poisav-decoys`: plants decoy files and keeps track of them
 - `crates/poisav-sensor-etw`: file-access sensor built on Event Tracing for Windows
 - `crates/poisav-trust`: trust checks based on code signer and install path
 - `crates/poisav-response`: suspends, collects evidence, kills and quarantines
 - `crates/poisav-vault`: encrypted quarantine
 - `crates/poisav-scan`: recognises known malware (hash lists, YARA-X, ClamAV client)
+- `crates/poisav-recovery`: takes snapshots and puts damaged documents back
 - `crates/poisav-service`: the Windows service: pipeline, incident dedup, admin pipe API
 - `crates/poisav-cli`: the `poisav` admin command-line tool
 - `crates/poisav-simulator`: harmless fake ransomware, for tests only. It runs only in a folder marked with `.poisav-test-folder` and `--undo` reverses it ([docs/testing.md](docs/testing.md))

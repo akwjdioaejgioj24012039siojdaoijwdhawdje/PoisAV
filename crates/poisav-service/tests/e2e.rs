@@ -95,6 +95,11 @@ impl Env {
 
     /// `decoys`: whether the service plants decoys in the test folder.
     fn start_with(tag: &str, decoys: bool) -> Env {
+        // Only the recovery test needs snapshots of the whole drive.
+        Env::start_config(tag, decoys, "snapshot_hours = 0\n")
+    }
+
+    fn start_config(tag: &str, decoys: bool, more: &str) -> Env {
         let root = tempfile::Builder::new()
             .prefix(&format!("poisav-e2e-{tag}-"))
             .tempdir()
@@ -122,7 +127,7 @@ impl Env {
 
         let pipe = format!(r"\\.\pipe\PoisAV-e2e-{}-{tag}", std::process::id());
         let text = format!(
-            "watch_only = false\npipe_name = '{pipe}'\ndecoy_folders = [{}]\nask_timeout_secs = 30\n",
+            "watch_only = false\npipe_name = '{pipe}'\ndecoy_folders = [{}]\nask_timeout_secs = 30\n{more}",
             if decoys {
                 format!("'{}'", folder.display())
             } else {
@@ -492,6 +497,79 @@ fn e2e_copying_and_zipping_documents_is_left_alone() {
         codes.iter().all(|c| ![2000, 2001, 2100].contains(c)),
         "{codes:?}"
     );
+}
+
+/// The service takes a snapshot, ransomware scrambles some files before it is frozen,
+/// and they come back from the snapshot without the simulator's own undo.
+#[test]
+#[ignore = "needs administrator rights and a built simulator; see docs/testing.md"]
+fn e2e_scrambled_files_are_recovered_from_a_snapshot() {
+    use poisav_recovery::find::{find, put_back};
+    use poisav_recovery::{keeper, Snapshots, WindowsSnapshots};
+
+    /// Whatever happens, leaves no snapshot behind.
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            println!(
+                "deleted: {:?}",
+                keeper::delete_all(&WindowsSnapshots, &self.0)
+            );
+        }
+    }
+
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    require_admin();
+    let drive = long_path(&std::env::temp_dir());
+    let drive = &drive.to_string_lossy()[..2];
+    let settings = format!("snapshot_hours = 6\nsnapshot_drives = ['{drive}']\n");
+    let mut env = Env::start_config("recover", false, &settings);
+    let list = env.config.data_dir.join("snapshots.json");
+    let _cleanup = Cleanup(list);
+    let start = Instant::now();
+    env.wait_for(Duration::from_secs(120), |l| {
+        l.iter().any(|v| {
+            v["note"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("took a snapshot"))
+        })
+    })
+    .expect("no snapshot within 120 s");
+    let snapshot_ms = start.elapsed().as_millis();
+
+    let mut child = Command::new(env.attacker())
+        .args(["--mode", "encrypt", "--delay-ms", &SIM_DELAY_MS.to_string()])
+        .arg("--target")
+        .arg(&env.folder)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let frozen = env.wait_for(Duration::from_secs(30), |l| {
+        l.iter().any(|v| v["event_id"] == 2102)
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    env.stop();
+    assert!(frozen.is_some(), "not frozen within 30 s");
+    let intact = |(p, content): &&(PathBuf, Vec<u8>)| fs::read(p).ok().as_ref() == Some(content);
+    let lost = ORDINARY_FILES - env.ordinary.iter().filter(intact).count();
+    assert!(lost > 0, "nothing to recover");
+
+    let start = Instant::now();
+    let found = find(&env.folder, &WindowsSnapshots.list().unwrap());
+    assert_eq!(found.problems, Vec::<String>::new());
+    for d in &found.documents {
+        put_back(d).unwrap();
+    }
+    println!(
+        "E2E METRIC mode=recover ordinary_files={ORDINARY_FILES} lost={lost} put_back={} snapshot_within_ms={snapshot_ms} recovery_ms={}",
+        found.documents.len(),
+        start.elapsed().as_millis()
+    );
+    for (p, content) in &env.ordinary {
+        assert_eq!(&fs::read(p).unwrap(), content, "{}", p.display());
+    }
+    assert_eq!(found.documents.len(), lost);
 }
 
 /// A copy of the simulator with a few bytes added, so it has a hash of its own, and

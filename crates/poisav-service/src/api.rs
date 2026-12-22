@@ -25,6 +25,7 @@ use crate::incidents::{Incident, Level, State};
 use crate::pipeline::{Choice, Pipeline};
 use crate::policy::WatchOnlyState;
 use crate::scanning::{ScannerStatus, Scanning};
+use crate::snapshots::{SnapshotStatus, SnapshotThread};
 
 /// Requests larger than this are refused.
 pub const MAX_REQUEST: usize = 64 * 1024;
@@ -173,6 +174,9 @@ pub struct Status {
     /// The known-malware scanner, if it is on.
     #[serde(default)]
     pub scanner: Option<ScannerStatus>,
+    /// Snapshots for recovering files, if they are on.
+    #[serde(default)]
+    pub snapshots: Option<SnapshotStatus>,
     /// The data folder.
     pub data_dir: PathBuf,
 }
@@ -247,6 +251,8 @@ pub struct Shared {
     pub settings_warnings: Mutex<Vec<String>>,
     /// The known-malware scanner, if it is on.
     pub scanner: Option<Scanning>,
+    /// Takes snapshots for recovering files, if that is on.
+    pub snapshots: Option<SnapshotThread>,
 }
 
 /// Everything a request handler needs besides the pipeline.
@@ -336,6 +342,7 @@ where
                     .map(|i| i.id)
                     .collect(),
                 scanner: s.scanner.as_ref().map(Scanning::status),
+                snapshots: s.snapshots.as_ref().map(SnapshotThread::status),
                 data_dir: ctx.data_dir.to_path_buf(),
             };
             to_json(&status)

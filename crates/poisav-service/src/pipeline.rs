@@ -79,6 +79,8 @@ enum Cause<'a> {
     Malware(String, Verdict),
 }
 
+/// How far the times of file events and of process starts may be apart.
+const CLOCK_TOLERANCE_MS: u64 = 2000;
 /// Findings remembered as reported. When full, all are forgotten.
 const MAX_REPORTED: usize = 10_000;
 
@@ -156,7 +158,12 @@ where
         }
         let (change, damaged) = (&found.change, &found.damage.damaged);
         let now = self.process_started(change.pid);
-        if now.is_some() && now != found.started {
+        // Windows reuses process ids. The changes were made by the process that had this
+        // one before if the current one started after them.
+        let started_later = now
+            .and_then(poisav_response::filetime_to_unix_ms)
+            .is_some_and(|t| t > unix_ms(change.since) + CLOCK_TOLERANCE_MS);
+        if now.is_some() && (now != found.started || started_later) {
             self.events.write(
                 &Event::new(
                     EventId::DocumentsDamaged,
